@@ -6550,6 +6550,31 @@
         await jumpToPDF(attachment, pageNum);
       },
 
+      async fallbackToPDF(reason = "") {
+        if (!attachment) return { ok: false, reason: "no-attachment" };
+        try {
+          await jumpToPDF(attachment, 1);
+          const tabEntry = state.openTabs.get(itemKey);
+          if (tabEntry && tabEntry.tabID) {
+            const targetWin =
+              tabEntry.win && !tabEntry.win.closed ? tabEntry.win : ownerWin || getMainWindow();
+            const Zotero_Tabs = targetWin && targetWin.Zotero_Tabs;
+            if (Zotero_Tabs && typeof Zotero_Tabs.close === "function") {
+              try {
+                Zotero_Tabs.close(tabEntry.tabID);
+              } catch (_) {}
+            }
+          }
+          if (reason) {
+            notify("Agent-Zotero", `已退回原文 PDF：${String(reason).replace(/^解析失败[：:]\s*/, "")}`);
+          }
+          return { ok: true };
+        } catch (e) {
+          global.Zotero.logError(e);
+          return { ok: false, error: e && e.message ? e.message : String(e) };
+        }
+      },
+
       async exportHTML() {
         if (!cachedDoc) cachedDoc = await this.parsePDF();
         const trOut = shouldSkipTranslationForDoc(cachedDoc) ? {} : cachedTranslations;

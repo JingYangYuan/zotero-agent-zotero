@@ -1147,6 +1147,8 @@ html[data-theme="dark"] .cc-j-bool, html[data-theme="black"] .cc-j-bool { color:
   width: 22px; height: 22px; border: 2px solid var(--hairline); border-top-color: var(--brand);
   border-radius: 50%; animation: zr-spin 0.8s linear infinite; margin-bottom: 12px;
 }
+.zr-loading.is-error .zr-spinner { display: none; }
+.zr-loading.is-error #loading-text { color: var(--ink); max-width: 520px; text-align: center; line-height: 1.6; }
 @keyframes zr-spin { to { transform: rotate(360deg); } }
 
 /* Modal */

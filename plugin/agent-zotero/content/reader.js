@@ -4561,8 +4561,32 @@
     });
   }
 
+  function resetLoadingState() {
+    const wrap = $("loading-state");
+    if (wrap) {
+      wrap.hidden = false;
+      wrap.classList.remove("is-error");
+      const spin = wrap.querySelector(".zr-spinner");
+      if (spin) spin.hidden = false;
+    }
+  }
+
+  function setLoadingError(message) {
+    const wrap = $("loading-state");
+    if (wrap) {
+      wrap.hidden = false;
+      wrap.classList.add("is-error");
+      const spin = wrap.querySelector(".zr-spinner");
+      if (spin) spin.hidden = true;
+    }
+    const textEl = $("loading-text");
+    if (textEl) textEl.textContent = message;
+  }
+
+  let _fallbackTriggered = false;
+
   async function loadOrParsePDF(force = false, extractImages = undefined) {
-    $("loading-state").hidden = false;
+    resetLoadingState();
     $("blocks-container").textContent = "";
     $("loading-text").textContent = force
       ? `正在重新解析 PDF（默认 ${state.prefs.pdfParser === "mineru" ? "MinerU" : state.prefs.pdfParser || "PyMuPDF"}）…`
@@ -4587,7 +4611,27 @@
       }
       if (!state.translating) clearProgressBar();
     } catch (e) {
-      $("loading-text").textContent = `解析失败：${e.message || e}`;
+      const msg = e && e.message ? e.message : String(e);
+      if (state.doc && Array.isArray(state.doc.blocks) && state.doc.blocks.length) {
+        $("loading-state").hidden = true;
+        renderBlocks();
+        if ($("warn-text") && $("warn-banner")) {
+          $("warn-text").textContent = `重新解析失败：${msg}`;
+          if ($("warn-actions")) $("warn-actions").hidden = true;
+          delete $("warn-banner").dataset.kind;
+          $("warn-banner").hidden = false;
+        }
+        return;
+      }
+      setLoadingError(`解析失败：${msg}`);
+      if (!_fallbackTriggered && state.bridge && typeof state.bridge.fallbackToPDF === "function") {
+        _fallbackTriggered = true;
+        try {
+          const res = await state.bridge.fallbackToPDF(msg);
+          if (res && res.ok) return;
+        } catch (_) {}
+      }
+      setLoadingError(`解析失败：${msg}（未能自动切回原文 PDF，请手动在 Zotero 中打开原附件）`);
     }
   }
 
@@ -4726,7 +4770,7 @@
         }
       }
     } catch (e) {
-      $("loading-text").textContent = `初始化失败：${e.message || e}`;
+      setLoadingError(`初始化失败：${e.message || e}`);
       if ($("warn-text") && $("warn-banner")) {
         $("warn-text").textContent = String(e.message || e);
         $("warn-banner").hidden = false;
@@ -4764,14 +4808,14 @@
           return;
         }
       } catch (e) {
-        $("loading-text").textContent = `读取桥接失败：${e.message || e}`;
+        setLoadingError(`读取桥接失败：${e.message || e}`);
         return;
       }
     }
     if (attempt < 30) {
       setTimeout(() => selfBoot(attempt + 1), 100);
     } else {
-      $("loading-text").textContent = "无法连接 Agent-Zotero 主进程，请关闭此页后重新点击「全文」。";
+      setLoadingError("无法连接 Agent-Zotero 主进程，请关闭此页后重新点击「全文」。");
     }
   }
 
