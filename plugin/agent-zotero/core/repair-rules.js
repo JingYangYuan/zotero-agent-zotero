@@ -99,10 +99,10 @@
     if (!t) return false;
     // Exclude questionnaire choice lists (e.g. "① 是 ② 否", or >=2 non-adjacent circled options with no sentence-ending punctuation)
     if (CIRCLED_OPTION_WORDS_RE.test(t)) return false;
-    if (!/[。；！？\n]/.test(t) && /(?<=^|[①-⑳])\s*[^①-⑳]+/.test(t) && (t.match(/(?:^|[^①-⑳])[①-⑳]/g) || []).length >= 2) {
+    if (!/[。；！？.!?\n]/.test(t) && /(?<=^|[①-⑳])\s*[^①-⑳]+/.test(t) && (t.match(/(?:^|[^①-⑳])[①-⑳]/g) || []).length >= 2) {
       return false;
     }
-    if (/^[①-⑳]\s*[^。\n；！？]{1,32}\s+[②-⑳]\s*[^。\n；！？]{1,32}(?:\s|$)/.test(t)) return false;
+    if (/^[①-⑳]\s*[^。\n；！？.!?]{1,32}\s+[②-⑳]\s*[^。\n；！？.!?]{1,32}(?:\s|$)/.test(t)) return false;
     if (/^[①-⑳]\s*\S/.test(t)) return true;
     // Over-20 circled-digit OCR splits (e.g. "②1 Don Tapscott...", "④6 ...", "⑪⑭参见...") only in notes/continuous footnote context
     if (options.inNotesSection || options.inFootnoteRun) {
@@ -115,13 +115,28 @@
     const t = String(raw || "").replace(/^>\s*/, "").trim();
     if (!t) return false;
     if (isCircledFootnoteLine(t)) return true;
+    // Explicit HTML <sup> or LaTeX $^{...}$ footnote (e.g. "<sup>1</sup> There are many definitions...")
+    const sup =
+      t.match(/^\$\^\s*\{?\s*(\d{1,3}|[①-⑳]|\\?[*＊∗†‡])\s*\}?\s*\$\s*([\s\S]+)$/) ||
+      t.match(/^<sup[^>]*>\s*(\d{1,3}|[①-⑳]|\\?[*＊∗\uf02a†‡])\s*<\/sup>\s*([\s\S]+)$/i);
+    if (sup) {
+      const tok = sup[1];
+      const rest = sup[2].trim();
+      const startsWithNonYearDigit = /^\d/.test(rest) && !/^(?:18|19|20)\d{2}(?:\D|$)/.test(rest);
+      if (rest && !/^[=<>+\-×÷]/.test(rest) && !startsWithNonYearDigit) {
+        if (!/^\d+$/.test(tok)) return true;
+        const n = parseInt(tok, 10);
+        if (n >= 1 && n <= 250) return true;
+      }
+    }
     // Star/dagger footnote (e.g. "\* 本文系...", "\* I would like to thank...")
     if (/^(?:\\?\*|∗|†|‡)\s*[A-Z\u3400-\u9fff]/.test(t)) return true;
-    // Numbered English footnote (e.g. "1 Liu Binyan...", "92 David Ost...") — exclude years >= 251
-    const nm = t.match(/^(\d{1,3})\s+[A-Z]/);
+    // Numbered footnote: "1 ...", "1. ...", "1) ...", "[1] ..." (exclude "(1)" body lists & years >= 251)
+    const nm = t.match(/^(?:\[(\d{1,3})\]|(\d{1,3})(?:\)|\.)?)\s+(?=[A-Za-z\u3400-\u9fff'“"(\[]|https?:\/\/|www\.)([\s\S]+)$/i);
     if (nm) {
-      const n = parseInt(nm[1], 10);
-      if (n >= 1 && n <= 250) return true;
+      const n = parseInt(nm[1] || nm[2], 10);
+      const rest = nm[3].trim();
+      if (n >= 1 && n <= 250 && !/^(?:年|月|日|%|％|—|-)/.test(rest)) return true;
     }
     return false;
   }

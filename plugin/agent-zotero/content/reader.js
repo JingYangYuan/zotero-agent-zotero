@@ -736,7 +736,7 @@
     const splitInlineCircledFootnotes = (s) => {
       const text = String(s || "").trim();
       if (!/^[①-⑳]\s*\S/.test(text) || isQuestionnaireCircledLine(text)) return null;
-      const re = /([。；！？])\s*(?=[②-⑳]\s*\S)/g;
+      const re = /([。；！？.!?])\s*(?=[②-⑳]\s*\S)/g;
       const parts = [];
       let start = 0;
       let prevNum = parseInt(circledToNum(text[0]), 10);
@@ -745,7 +745,7 @@
         const cut = m.index + m[1].length;
         const nextCh = text.slice(cut).trim()[0];
         const nextNum = nextCh ? parseInt(circledToNum(nextCh), 10) : 0;
-        if (nextNum > 0 && nextNum === prevNum + 1) {
+        if (nextNum > 0 && nextNum > prevNum && nextNum <= prevNum + 5) {
           parts.push(text.slice(start, cut).trim());
           start = cut;
           prevNum = nextNum;
@@ -821,7 +821,12 @@
       if (b.type === "heading") {
         const ht = String(b.text || "").replace(/^#+\s*/, "").trim();
         if (refHeadingRe.test(ht)) inRefSection = true;
-        else if (noteHeadingRe.test(ht)) inRefSection = false;
+        else if (
+          noteHeadingRe.test(ht) ||
+          !/^(?:中文文献|英文文献|外文文献|中文|英文|chinese|english|chinese\s+references|english\s+references|all\s+\S+\s+publications)\b/i.test(ht)
+        ) {
+          inRefSection = false;
+        }
         collectInlineKeys(b);
         lastFn = null;
         continue;

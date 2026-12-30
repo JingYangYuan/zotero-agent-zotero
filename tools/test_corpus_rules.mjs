@@ -948,4 +948,116 @@ test("cleanParsedDoc merges cross-block unclosed citation parens across footnote
   assert.equal(resMismatch.blocks.length, 2);
 });
 
+test("Footnote classification, glued splitting, salvage, and false-positive guards", () => {
+  // 1. isCircledFootnoteLine: English glued circled footnotes vs questionnaire options
+  assert.equal(Rules.isCircledFootnoteLine("① See Smith (2020). ② See Jones (2021)."), true);
+  assert.equal(Rules.isCircledFootnoteLine("① 是 ② 否"), false);
+  assert.equal(Rules.isCircledFootnoteLine("① 百度传课 ② 网易云课堂 ③ 腾讯课堂"), false);
+
+  // 2. isFootnoteQuoteLine: explicit sup, year-leading sup, numbered/dotted/bracketed/URL, negative guards
+  assert.equal(Rules.isFootnoteQuoteLine("<sup>1</sup> There are many definitions of democracy."), true);
+  assert.equal(Rules.isFootnoteQuoteLine("$^{1}$ 2020 年数据显示平台就业增长。"), true);
+  assert.equal(Rules.isFootnoteQuoteLine("1 For more information, see: http://techcrunch.com/2015/07/23/"), true);
+  assert.equal(Rules.isFootnoteQuoteLine("9. Arthur Bentley, The Process of Government, p. 211."), true);
+  assert.equal(Rules.isFootnoteQuoteLine("[1] 参见王某某，2021。"), true);
+  assert.equal(Rules.isFootnoteQuoteLine("(1) 首先需要明确平台经济的边界。"), false);
+  assert.equal(Rules.isFootnoteQuoteLine("2020 年中国经济保持稳定增长。"), false);
+  assert.equal(Rules.isFootnoteQuoteLine("<sup>2</sup> + 1 = 3"), false);
+
+  // 3. contentListToBlocks: salvage footnote-like page_footer, preserve page_footnote in refs when explicit marker, split glued page_footnote
+  const clDoc = MinerU.contentListToBlocks(
+    [
+      { type: "page_footer", text: "Journal of Economic Studies, Vol. 12", page_idx: 0 },
+      { type: "page_footer", text: "1. The digital transformation of industry and the world of work 33", page_idx: 0 },
+      { type: "page_footer", text: "<sup>1</sup> See Smith (2020) for details.", page_idx: 0 },
+      { type: "page_footer", text: "1. For more information, see: http://techcrunch.com/2015/07/23/", page_idx: 0 },
+      { type: "title", text_level: 2, text: "References", page_idx: 1 },
+      { type: "page_footnote", text: "① 参见张某：《平台治理研究》，2022。", page_idx: 1 },
+      { type: "title", text_level: 2, text: "Appendix", page_idx: 2 },
+      { type: "page_footnote", text: "20. See Cole (1980).\n21. This is expanded in Toner (1992).", page_idx: 2 },
+      { type: "page_footnote", text: "$^{1}$ Memorial University. $^{2}$ Monash University.", page_idx: 2 },
+    ],
+    {},
+    "",
+    3,
+  );
+  assert.ok(!clDoc.blocks.some((b) => b.text.includes("Journal of Economic Studies")), "normal running footer must remain dropped");
+  assert.ok(!clDoc.blocks.some((b) => b.text.includes("digital transformation of industry")), "numbered running footer without footnote signal must remain dropped");
+  assert.ok(clDoc.blocks.some((b) => b.text.includes("See Smith (2020)")), "footnote-like page_footer must be salvaged");
+  assert.ok(clDoc.blocks.some((b) => b.text.includes("techcrunch.com")), "URL footnote page_footer must be salvaged");
+  const circledInRef = clDoc.blocks.find((b) => b.text.includes("参见张某"));
+  assert.equal(circledInRef?.type, "footnote", "explicit circled page_footnote inside References must stay footnote");
+  const splitNumFns = clDoc.blocks.filter((b) => b.type === "footnote" && /^(?:20|21)\./.test(b.text));
+  assert.equal(splitNumFns.length, 2, "multi-line numbered page_footnote must split");
+  const splitSupFns = clDoc.blocks.filter((b) => b.type === "footnote" && /Memorial University|Monash University/.test(b.text));
+  assert.equal(splitSupFns.length, 2, "same-line glued superscript page_footnote must split");
+
+  // 4. cleanParsedDoc: quote promotion, glued splitting, preserve circled/sup footnote in ref sec, negative guards
+  const cleanRes = MinerU.cleanParsedDoc({
+    blocks: [
+      { id: "q1", page: 1, type: "quote", text: "> <sup>1</sup> There are many definitions of democracy.", md: "> <sup>1</sup> There are many definitions of democracy." },
+      { id: "f1", page: 1, type: "footnote", text: "20. See A (2019).\n21. This is B (2020).", md: "20. See A (2019).\n21. This is B (2020)." },
+      { id: "f2", page: 2, type: "footnote", text: "$^{1}$ Memorial University. $^{2}$ Monash University.", md: "$^{1}$ Memorial University. $^{2}$ Monash University." },
+      { id: "f3", page: 2, type: "footnote", text: "① See Smith (2020). ② See Jones (2021).", md: "① See Smith (2020). ② See Jones (2021)." },
+      { id: "p_q", page: 3, type: "paragraph", text: "① 是 ② 否", md: "① 是 ② 否" },
+      { id: "p_l", page: 3, type: "paragraph", text: "(1) 首先需要明确概念边界。", md: "(1) 首先需要明确概念边界。" },
+      { id: "h_r", page: 4, type: "heading", level: 2, text: "References", md: "## References" },
+      { id: "f_r", page: 4, type: "footnote", text: "<sup>12</sup> 2021 年补充说明。", md: "<sup>12</sup> 2021 年补充说明。" },
+    ],
+  }, { reindex: false });
+  assert.equal(cleanRes.blocks.find((b) => b.id === "q1")?.type, "footnote", "quote with <sup>1</sup> must promote to footnote");
+  assert.equal(cleanRes.blocks.filter((b) => b.type === "footnote" && /^(?:20|21)\./.test(b.text)).length, 2, "cleanParsedDoc must split multi-line numbered footnotes");
+  assert.equal(cleanRes.blocks.filter((b) => b.type === "footnote" && /Memorial University|Monash University/.test(b.text)).length, 2, "cleanParsedDoc must split same-line glued sup footnotes");
+  assert.equal(cleanRes.blocks.filter((b) => b.type === "footnote" && /See (?:Smith|Jones)/.test(b.text)).length, 2, "cleanParsedDoc must split English circled footnotes");
+  assert.equal(cleanRes.blocks.find((b) => b.id === "p_q")?.type, "paragraph", "questionnaire options must stay paragraph");
+  assert.equal(cleanRes.blocks.find((b) => b.id === "p_l")?.type, "paragraph", "(1) body prose must stay paragraph");
+  assert.equal(cleanRes.blocks.find((b) => b.id === "f_r")?.type, "footnote", "explicit year-leading sup footnote inside References must stay footnote");
+
+  // 5. findHeadinglessNumberedRefStart: reject headingless numbered endnotes containing See/Ibid.
+  const headinglessNotesMd = [
+    "# Title",
+    "Body paragraph one.",
+    "Body paragraph two.",
+    "Body paragraph three.",
+    "1. See also Smith (2019), chapter 2.",
+    "2. Ibid., p. 45.",
+    "3. For more information see http://example.com (2020).",
+    "4. Jones (2021) discusses this further.",
+  ].join("\n");
+  const recovered = MinerU.reconcileMissingReferences(
+    [
+      { id: "b1", page: 1, type: "heading", level: 1, text: "Title", md: "# Title" },
+      { id: "b2", page: 1, type: "paragraph", text: "Body paragraph one.", md: "Body paragraph one." },
+      { id: "b3", page: 1, type: "paragraph", text: "1. See also Smith (2019), chapter 2.", md: "1. See also Smith (2019), chapter 2." },
+    ],
+    headinglessNotesMd,
+  );
+  assert.equal(recovered.recoveredRefs, 0, "headingless numbered endnotes with See/Ibid. must not be promoted as References");
+  assert.equal(
+    (recovered.blocks || []).filter((b) => b.type === "reference").length,
+    0,
+    "headingless numbered endnotes must produce zero reference blocks",
+  );
+
+  // 6. reader.js buildFootnoteMap: English/skipped circled split, inRefSection reset, Unicode sup affiliation guard
+  const readerJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.js"), "utf8");
+  const fnMapScope = {};
+  vm.runInContext(
+    readerJs.slice(readerJs.indexOf("  const CIRCLED_DIGITS ="), readerJs.indexOf("  function createFnButton(")) +
+      "\nthis.buildFootnoteMap = buildFootnoteMap;",
+    vm.createContext(fnMapScope),
+  );
+  const fnMap = fnMapScope.buildFootnoteMap([
+    { id: "fn_en", page: 1, type: "footnote", text: "① First note. ③ Third note." },
+    { id: "h_ref", page: 2, type: "heading", level: 2, text: "References" },
+    { id: "r1", page: 2, type: "reference", text: "Smith, J. (2020). Book." },
+    { id: "h_app", page: 3, type: "heading", level: 2, text: "Appendix" },
+    { id: "fn_after", page: 3, type: "reference", text: "② Appendix circled note." },
+    { id: "aff", page: 1, type: "paragraph", text: "¹,² Dobrynina_Oly@mail.ru" },
+  ]);
+  assert.ok(fnMap.byGlobal.get("1") && fnMap.byGlobal.get("3"), "English skipped circled footnotes must both be indexed");
+  assert.ok(fnMap.byGlobal.get("2") && fnMap.hiddenIds.has("fn_after"), "inRefSection must reset on non-ref heading so circled note is indexed");
+  assert.equal(fnMap.byId.has("aff"), false, "Unicode superscript author email must NOT be promoted to footnote");
+});
+
 console.log(`\nALL ${passed} corpus & typography regression tests passed!`);

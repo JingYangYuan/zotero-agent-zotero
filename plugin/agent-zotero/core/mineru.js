@@ -478,7 +478,8 @@
     if (!m) return false;
     const tok = m[1];
     const rest = m[2].trim();
-    if (!rest || /^[=<>+\-×÷\d]/.test(rest)) return false;
+    const startsWithNonYearDigit = /^\d/.test(rest) && !/^(?:18|19|20)\d{2}(?:\D|$)/.test(rest);
+    if (!rest || /^[=<>+\-×÷]/.test(rest) || startsWithNonYearDigit) return false;
     if (/^\d+$/.test(tok)) {
       const n = parseInt(tok, 10);
       if (n < 1 || n > 250) return false;
@@ -535,17 +536,57 @@
     const src = String(raw || "").trim();
     if (!src || !/[①-⑳]/.test(src)) return [src];
     // Never split questionnaire choice lists (e.g. "① 是 ② 否")
-    if (/^[①-⑳]\s*[^。\n；！？]{1,16}\s+[②-⑳]\s*[^。\n；！？]{1,16}(?:\s|$)/.test(src)) return [src];
+    if (/^[①-⑳]\s*[^。\n；！？.!?]{1,16}\s+[②-⑳]\s*[^。\n；！？.!?]{1,16}(?:\s|$)/.test(src)) return [src];
     // Split on newlines before a circled digit, and after sentence-ending punctuation before ②-⑳
     const parts = [];
     for (const line of src.split(/\r?\n+\s*(?=[①-⑳])/)) {
       const sub = line
-        .split(/(?<=[。；！？])\s*(?=[②-⑳](?:\s|[\u3400-\u9fffA-Za-z《“‘「]))/)
+        .split(/(?<=[。；！？.!?;])\s*(?=[②-⑳](?:\s|[\u3400-\u9fffA-Za-z《“‘「"'(]))/)
         .map((x) => x.trim())
         .filter(Boolean);
       for (const s of sub) parts.push(s);
     }
     return parts.length >= 2 && parts.every((p) => p.length >= 4) ? parts : [src];
+  }
+
+  function splitGluedFootnotes(raw) {
+    const src = String(raw || "").trim();
+    if (!src) return [src];
+    const circled = splitGluedCircledFootnotes(src);
+    if (circled.length >= 2) return circled;
+
+    const fnLeadRe =
+      /^(?:<sup[^>]*>\s*(?:\d{1,3}|[①-⑳]|\\?[*＊∗\uf02a†‡])\s*<\/sup>|\$\^\s*\{?\s*(?:\d{1,3}|[①-⑳]|\\?[*＊∗†‡])\s*\}?\s*\$|[①-⑳]|\[\d{1,3}\]|\d{1,3}[.、．])\s*\S/i;
+
+    // 1. Multi-line glued footnotes (e.g. "20. See...\n21. This...")
+    if (src.includes("\n")) {
+      const lines = src.split(/\r?\n+/).map((l) => l.trim()).filter(Boolean);
+      let leadCount = 0;
+      for (const l of lines) {
+        if (fnLeadRe.test(l)) leadCount++;
+      }
+      if (leadCount >= 2) {
+        const grouped = [];
+        for (const l of lines) {
+          if (fnLeadRe.test(l) || grouped.length === 0) {
+            grouped.push(l);
+          } else {
+            grouped[grouped.length - 1] = `${grouped[grouped.length - 1]}\n${l}`;
+          }
+        }
+        if (grouped.length >= 2 && grouped.every((p) => p.length >= 4)) return grouped;
+      }
+    }
+
+    // 2. Same-line glued explicit superscript footnotes (e.g. "$^{1}$ ... $^{2}$ ..." or "<sup>8</sup> ... <sup>9</sup> ...")
+    const supSplitRe =
+      /(?<=[。；！？.!?])\s+(?=(?:<sup[^>]*>\s*\d{1,3}\s*<\/sup>|\$\^\s*\{?\s*\d{1,3}\s*\}?\s*\$)\s*\S)/gi;
+    if (/^(?:<sup[^>]*>\s*\d{1,3}\s*<\/sup>|\$\^\s*\{?\s*\d{1,3}\s*\}?\s*\$)/i.test(src)) {
+      const supParts = src.split(supSplitRe).map((p) => p.trim()).filter(Boolean);
+      if (supParts.length >= 2 && supParts.every((p) => p.length >= 4)) return supParts;
+    }
+
+    return [src];
   }
 
   function computeTitleGuess(blocks, fallback = "") {
@@ -766,11 +807,18 @@
       if (!/^1\s*[.．、]\s*\S/.test(ti) || !/(?:18|19|20)\d{2}/.test(ti)) continue;
       let hits = 1;
       let saw2 = false;
+      let noteSignals = /\b(?:ibid\.?|op\.\s*cit\.?|for\s+more\s+information|see\s+(?:also|footnote|note|chapter|section))\b/i.test(ti) ? 1 : 0;
+      let circledSignals = /^[①-⑳]/.test(ti) ? 1 : 0;
       for (let j = i + 1; j < Math.min(lines.length, i + 120); j++) {
         const tj = lines[j].trim();
+        if (/^[①-⑳]/.test(tj)) circledSignals++;
+        if (/\b(?:ibid\.?|op\.\s*cit\.?|for\s+more\s+information|see\s+(?:also|footnote|note|chapter|section))\b/i.test(tj)) noteSignals++;
         if (/^2\s*[.．、]\s*\S/.test(tj) && /(?:18|19|20)\d{2}/.test(tj)) saw2 = true;
         if (/^\d{1,3}\s*[.．、]\s*\S/.test(tj) && /(?:18|19|20)\d{2}/.test(tj)) hits++;
-        if (saw2 && hits >= 4) return { index: i, mode: "dotted" };
+        if (saw2 && hits >= 4) {
+          if (circledSignals >= 2 || noteSignals >= 2) break;
+          return { index: i, mode: "dotted" };
+        }
       }
     }
     // D: Author-year cluster (>=5 consecutive citation-shaped lines)
@@ -1798,9 +1846,33 @@
             continue;
           }
           if (b.type === "footnote" || b.type === "quote") {
+            if (
+              isCircledFootnoteLine(rawTxt, { inNotesSection: inNotesSec, inFootnoteRun: inCircledFnRun }) ||
+              isExplicitSuperscriptFootnoteLine(rawTxt)
+            ) {
+              expanded.push(Object.assign({}, b, { type: "footnote", section: blockSec, text: rawTxt, md: rawMd }));
+              continue;
+            }
             expanded.push(Object.assign({}, b, { type: "reference", section: blockSec, text: rawTxt, md: rawTxt }));
             splitRefs++;
             refCountInSec++;
+            continue;
+          }
+        }
+        if (b.type === "footnote" && !inRefSec) {
+          const fnParts = splitGluedFootnotes(rawTxt);
+          if (fnParts.length >= 2) {
+            for (let pi = 0; pi < fnParts.length; pi++) {
+              expanded.push({
+                id: pi === 0 ? b.id : `b${String(++maxNum).padStart(4, "0")}`,
+                page: b.page || 1,
+                type: "footnote",
+                section: blockSec,
+                text: fnParts[pi],
+                md: fnParts[pi],
+              });
+            }
+            splitRefs += fnParts.length;
             continue;
           }
         }
@@ -2036,12 +2108,23 @@
         const isDittoOrCite =
           looksLikeCitationLine(peekTxt) ||
           /^(?:——|—{1,3}|-{2,}|_{2,})[.,．\s]*(?:18|19|20)\d{2}/.test(peekTxt);
+        const hasStrongFootnoteContent =
+          /^(?:\\?\*|∗|†|‡)\s*[A-Z\u3400-\u9fff]/.test(peekTxt) ||
+          looksLikeCitationLine(peekTxt) ||
+          /\b(?:ibid\.?|op\.\s*cit\.?|for\s+more\s+(?:information|details)|see\s+(?:also|http|www\.|footnote|note|chapter|section)|pp?\.\s*\d+|https?:\/\/|www\.)/i.test(
+            peekTxt,
+          ) ||
+          /(?:参见|详见|转引自|引自|数据来源|资料来源|来源[:：])/.test(peekTxt);
+        const isFootnoteLike =
+          isExplicitSuperscriptFootnoteLine(peekTxt) ||
+          isCircledFootnoteLine(peekTxt) ||
+          (isFootnoteQuoteLine(peekTxt) && hasStrongFootnoteContent);
         const isKeepable =
           rawType === "discarded" || rawType === "aside_text"
             ? inReferences
               ? isDittoOrCite || (peekTxt.length >= 45 && hasCitationYear(peekTxt))
-              : looksLikeCitationLine(peekTxt) || peekTxt.length >= 45
-            : inReferences && isDittoOrCite;
+              : looksLikeCitationLine(peekTxt) || peekTxt.length >= 45 || isFootnoteLike
+            : (inReferences && isDittoOrCite) || isFootnoteLike;
         if (!isKeepable) continue;
         // Fall through to salvage as reference/paragraph instead of silently dropping!
       }
@@ -2239,7 +2322,7 @@
       if (rawType === "page_footnote") {
         const txt = sanitizeMineruText(item.text || "").trim();
         if (!txt || isStandalonePageNumber(txt)) continue;
-        if (inReferences) {
+        if (inReferences && !isCircledFootnoteLine(txt) && !isExplicitSuperscriptFootnoteLine(txt)) {
           const refLines = txt
             .replace(CNKI_WATERMARK_RE, "")
             .split(/\r?\n+/)
@@ -2257,14 +2340,17 @@
           }
           continue;
         }
-        blocks.push({
-          id: `b${String(blocks.length + 1).padStart(4, "0")}`,
-          page,
-          type: "footnote",
-          section: curSection,
-          text: txt,
-          md: txt,
-        });
+        const fnParts = splitGluedFootnotes(txt);
+        for (const part of fnParts) {
+          blocks.push({
+            id: `b${String(blocks.length + 1).padStart(4, "0")}`,
+            page,
+            type: "footnote",
+            section: curSection,
+            text: part,
+            md: part,
+          });
+        }
         continue;
       }
 
