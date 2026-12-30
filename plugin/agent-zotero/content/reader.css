@@ -507,12 +507,60 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
-  padding: 5px 14px;
+  padding: 6px 14px;
   background: var(--warn-bg);
   color: var(--warn-ink);
   border-bottom: 1px solid var(--hairline);
   font-size: 11.5px;
+}
+.zr-warn-text {
+  flex: 1 1 220px;
+  min-width: 0;
+  line-height: 1.45;
+}
+.zr-warn-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+.zr-warn-select {
+  height: 24px;
+  max-width: 140px;
+  border: 1px solid color-mix(in srgb, var(--warn-ink) 35%, transparent);
+  border-radius: 5px;
+  background: var(--chrome-elev);
+  color: var(--ink);
+  font: inherit;
+  font-size: 11.5px;
+  padding: 0 6px;
+}
+.zr-warn-btn {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--warn-ink) 35%, transparent);
+  background: var(--chrome-elev);
+  color: var(--ink);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.zr-warn-btn:hover {
+  background: var(--hover);
+}
+.zr-warn-btn-primary {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: #fff;
+  font-weight: 550;
+}
+.zr-warn-btn-primary:hover {
+  filter: brightness(1.06);
+  background: var(--brand);
 }
 
 .zr-toast {

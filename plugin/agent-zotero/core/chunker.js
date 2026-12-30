@@ -138,7 +138,7 @@
       }
       lines.push(
         `请把下面全部 ${chunk.length} 个带标记的学术块一次性完整翻译为${lang}，不要省略、跳过或节选任何一段。`,
-        "严格保留每个块的起始标记 <<<BLOCK:块ID>>> 独占一行，随后是该块的完整译文；不要合并、漏掉或重排块，也不要添加任何额外说明。",
+        "严格保留每个块的起始标记 <<<BLOCK:块ID>>> 独占一行，随后是该块的完整译文；保留作者-年份引注、脚注标记（<sup>N</sup>/①②③）与 LaTeX 公式原貌，严守原文限定语气（勿把 suggest/appear 拔高译为“证明了”）。不要合并、漏掉或重排块，也不要输出代码围栏或任何额外说明。",
         "",
       );
     } else {
@@ -401,6 +401,7 @@
     const rawTimeout = Number(prefs.timeoutSeconds ?? 900);
     // Allow generous timeout for full-document single-shot translation (0 = no timeout)
     const timeoutSecondsOverride = rawTimeout === 0 ? 0 : Math.max(rawTimeout || 900, 1200);
+    let addedTotal = 0;
 
     for (let ci = 0; ci < chunks.length; ci++) {
       if (signal && signal.aborted) {
@@ -428,7 +429,7 @@
         );
       }
 
-      await runChunkWithStreaming({
+      addedTotal += await runChunkWithStreaming({
         chunk,
         glossary,
         targetLang,
@@ -487,8 +488,16 @@
           onUpdate,
           timeoutSecondsOverride,
         });
+        addedTotal += added;
         if (added === 0) break;
       }
+    }
+
+    if (pending.length > 0 && addedTotal === 0) {
+      const backend = (prefs && prefs.cliBackend) || "当前 Agent";
+      const err = new Error(`Agent「${backend}」未返回有效译文块（可能受限流、额度、登录态或格式异常影响）`);
+      err.code = "EMPTY_TRANSLATION";
+      throw err;
     }
 
     if (onProgress) onProgress({ done, total, phase: "done" });

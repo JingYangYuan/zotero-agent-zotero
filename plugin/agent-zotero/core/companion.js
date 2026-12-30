@@ -36,6 +36,11 @@
     syncPullTimer: null,
     cloudSyncTimer: null,
     cloudSyncPendingLibs: new Set(),
+    cloudSyncQueued: false,
+    cloudRestoreJobs: new Map(), // itemKey -> Promise
+    itemProtoOrig: null,
+    fileRowProtoOrig: null,
+    viewAttachmentHooks: new WeakMap(),
     activeAgentItem: null,
     activeAgentWin: null,
     agentPanels: new Map(), // window -> { win, activeItem, iframe, bridge, listener, animTimer, animSeq, pendingQuote, pendingBatchParsePrompt }
@@ -502,23 +507,35 @@
       syncPromptsForLang(curTarget, ["简体中文"], { includeTranslate: true });
       return;
     }
-    // Same-language upgrade for unmodified built-in zh-CN prompts lacking anti-pronoun or selection-focus rules
+    // Same-language upgrade for unmodified built-in zh-CN prompts
+    const legacy = Constants.LEGACY_DEFAULT_PREFIXES || {};
+    const curTr = String(Prefs.get("translateSystemPrompt") || "").trim();
+    if (
+      curTr &&
+      curTr !== Constants.DEFAULT_PREFS.translateSystemPrompt &&
+      Array.isArray(legacy.translateSystemPrompt) &&
+      legacy.translateSystemPrompt.some((p) => curTr.startsWith(p)) &&
+      !curTr.includes("identification→识别策略")
+    ) {
+      Prefs.set("translateSystemPrompt", Constants.DEFAULT_PREFS.translateSystemPrompt);
+    }
     const curEx = String(Prefs.get("explainSystemPrompt") || "").trim();
     if (
       curEx &&
-      (!curEx.includes("严禁把 [bXXXX]") || !curEx.includes("紧扣用户选中的")) &&
-      (curEx.startsWith("你是耐心的学术伴读助手，擅长用清晰、准确、结构化的中文讲解") ||
-        (curEx.startsWith("你是遵循中文社会科学顶刊审读与写作标准的学术伴读助手") &&
-          curEx.endsWith("不强套回归/变量话术。")))
+      curEx !== Constants.DEFAULT_PREFS.explainSystemPrompt &&
+      Array.isArray(legacy.explainSystemPrompt) &&
+      legacy.explainSystemPrompt.some((p) => curEx.startsWith(p)) &&
+      (!curEx.includes("严禁把 [bXXXX]") || !curEx.includes("紧扣用户选中的这段原话回答") || !curEx.includes("证据分层"))
     ) {
       Prefs.set("explainSystemPrompt", Constants.DEFAULT_PREFS.explainSystemPrompt);
     }
     const curSum = String(Prefs.get("summaryPrompt") || "").trim();
     if (
       curSum &&
-      !curSum.includes("严禁将 [bXXXX]") &&
-      curSum.startsWith("请基于所附论文元信息与正文（不要输出页码；凡引用具体段落，直接在句末附原文段落编号如 [b0003]") &&
-      curSum.endsWith("提出对比问题）。")
+      curSum !== Constants.SUMMARY_PROMPT &&
+      Array.isArray(legacy.summaryPrompt) &&
+      legacy.summaryPrompt.some((p) => curSum.startsWith(p)) &&
+      !curSum.includes("核心问题、研究类型与一句话主旨")
     ) {
       Prefs.set("summaryPrompt", Constants.SUMMARY_PROMPT);
     }
@@ -526,7 +543,7 @@
     if (rawQp) {
       try {
         const parsed = JSON.parse(String(rawQp));
-        const legacyPrefs = (Constants.LEGACY_DEFAULT_PREFIXES && Constants.LEGACY_DEFAULT_PREFIXES.quickPrompt) || [];
+        const legacyPrefs = legacy.quickPrompt || [];
         const defById = new Map((Constants.QUICK_PROMPTS || []).map((q) => [q.id, q]));
         if (Array.isArray(parsed) && defById.size && legacyPrefs.length) {
           let changed = false;
@@ -843,7 +860,7 @@
     return job;
   }
 
-  function scheduleBackgroundCloudSync(libraryID) {
+  function scheduleBackgroundCloudSync(libraryID, delayMs = 2500) {
     try {
       const libId = libraryID || global.Zotero?.Libraries?.userLibraryID;
       const syncLocal = global.Zotero?.Sync?.Storage?.Local;
@@ -858,13 +875,19 @@
       if (state.cloudSyncTimer) global.clearTimeout(state.cloudSyncTimer);
       state.cloudSyncTimer = global.setTimeout(() => {
         state.cloudSyncTimer = null;
-        const libs = state.cloudSyncPendingLibs ? Array.from(state.cloudSyncPendingLibs) : [libId];
-        if (state.cloudSyncPendingLibs) state.cloudSyncPendingLibs.clear();
         try {
           if (global.Zotero?.HTTP?.browserIsOffline?.()) return;
+          if (runner.syncInProgress) {
+            state.cloudSyncQueued = true;
+            scheduleBackgroundCloudSync(libId, 3000);
+            return;
+          }
+          state.cloudSyncQueued = false;
+          const libs = state.cloudSyncPendingLibs ? Array.from(state.cloudSyncPendingLibs) : [libId];
+          if (state.cloudSyncPendingLibs) state.cloudSyncPendingLibs.clear();
           runner.sync({ background: true, libraries: libs }).catch(() => {});
         } catch (e) {}
-      }, 4000);
+      }, delayMs);
     } catch (e) {}
   }
 
@@ -901,72 +924,94 @@
     }
   }
 
-  async function ensureCacheRestoredFromCloud(parent, itemKey, prefs) {
+  async function ensureCacheRestoredFromCloud(parent, itemKey, prefs, { allowPushBack = true } = {}) {
     if (!parent || !itemKey || !Exporter) return null;
-    const { trFile, glFile } = getLangCacheFiles((prefs && prefs.targetLang) || Prefs.get("targetLang"));
-    let local = state.docMemory.get(itemKey) || (await Cache.readJSON(itemKey, "doc.json", null));
-    const hasCloudJson =
-      typeof Exporter.hasCacheJSONAttachment === "function" && Exporter.hasCacheJSONAttachment(parent);
-
-    // 1. Missing local cache, OR local cache was lossily restored from HTML note while lossless JSON attachment exists
-    if (
-      hasCloudJson &&
-      typeof Exporter.restoreCacheFromAttachment === "function" &&
-      (!local || local.restoredFromNote)
-    ) {
-      const restored = await Exporter.restoreCacheFromAttachment(parent, itemKey, Cache, {
-        targetTrFile: trFile,
-        targetGlFile: glFile,
-      });
-      if (restored && restored.doc && Array.isArray(restored.doc.blocks) && restored.doc.blocks.length) {
-        cacheDocAndIndex(itemKey, restored.doc);
-        return { doc: restored.doc, source: "cache-attachment", restoredFiles: restored.restoredFiles || [] };
-      }
+    if (state.cloudRestoreJobs.has(itemKey)) {
+      return await state.cloudRestoreJobs.get(itemKey);
     }
+    const job = (async () => {
+      const { trFile, glFile } = getLangCacheFiles((prefs && prefs.targetLang) || Prefs.get("targetLang"));
+      let local = state.docMemory.get(itemKey) || (await Cache.readJSON(itemKey, "doc.json", null));
+      const hasCloudJson =
+        typeof Exporter.hasCacheJSONAttachment === "function" && Exporter.hasCacheJSONAttachment(parent);
 
-    // 2. Local cache exists and is NOT lossy: pull any missing translations/glossary from cloud JSON (and upgrade doc if cloud is structurally better), AND merge back any local-only translations/glossary into cloud JSON
-    if (local && Array.isArray(local.blocks) && local.blocks.length) {
-      if (hasCloudJson && typeof Exporter.restoreCacheFromAttachment === "function") {
-        const synced = await Exporter.restoreCacheFromAttachment(parent, itemKey, Cache, {
+      // 1. Missing local cache, OR local cache was lossily restored from HTML note while lossless JSON attachment exists
+      if (
+        hasCloudJson &&
+        typeof Exporter.restoreCacheFromAttachment === "function" &&
+        (!local || local.restoredFromNote)
+      ) {
+        const restored = await Exporter.restoreCacheFromAttachment(parent, itemKey, Cache, {
           targetTrFile: trFile,
           targetGlFile: glFile,
-          translationsOnly: true,
-          upgradeIfBetter: true,
-          localDoc: local,
         });
-        const effectiveDoc =
-          synced && synced.docUpgraded && synced.doc && Array.isArray(synced.doc.blocks) && synced.doc.blocks.length
-            ? synced.doc
-            : local;
-        if (effectiveDoc !== local) {
-          cacheDocAndIndex(itemKey, effectiveDoc);
+        if (restored && restored.doc && Array.isArray(restored.doc.blocks) && restored.doc.blocks.length) {
+          cacheDocAndIndex(itemKey, restored.doc);
+          return { doc: restored.doc, source: "cache-attachment", restoredFiles: restored.restoredFiles || [] };
         }
-        // Push back any local-only translations/glossary/annotationsMap (no-op if signature already matches)
-        if (!local.restoredFromNote && typeof Exporter.upsertCacheJSONAttachment === "function") {
-          syncFulltextNoteIfEnabled(parent, itemKey, effectiveDoc, null, null, { cacheOnly: true }).catch(() => {});
-        }
-        if (effectiveDoc !== local) {
-          return { doc: effectiveDoc, source: "cache-attachment", restoredFiles: synced.restoredFiles || ["doc.json"] };
-        }
-        if (synced && Array.isArray(synced.restoredFiles) && synced.restoredFiles.length > 0) {
-          return { doc: local, source: "cache-attachment-tr", restoredFiles: synced.restoredFiles };
-        }
-      } else if (!hasCloudJson && !local.restoredFromNote && typeof Exporter.upsertCacheJSONAttachment === "function") {
-        // Lazily upgrade pre-xplat4 local caches into lossless WebDAV-synced JSON attachments
-        syncFulltextNoteIfEnabled(parent, itemKey, local).catch(() => {});
       }
-      return { doc: local, source: "local", restoredFiles: [] };
-    }
 
-    // 3. Fallback: restore from legacy synced [Agent-Zotero] HTML child note
-    if (!local && typeof Exporter.restoreCacheFromFulltextNote === "function") {
-      const restored = await Exporter.restoreCacheFromFulltextNote(parent, itemKey, Cache, { trFile, glFile });
-      if (restored && restored.doc && Array.isArray(restored.doc.blocks) && restored.doc.blocks.length) {
-        cacheDocAndIndex(itemKey, restored.doc);
-        return { doc: restored.doc, source: "note", restoredFiles: ["doc.json"] };
+      // 2. Local cache exists and is NOT lossy: pull any missing translations/glossary from cloud JSON (and upgrade doc if cloud is structurally better), AND optionally merge back local-only changes
+      if (local && Array.isArray(local.blocks) && local.blocks.length) {
+        if (hasCloudJson && typeof Exporter.restoreCacheFromAttachment === "function") {
+          const synced = await Exporter.restoreCacheFromAttachment(parent, itemKey, Cache, {
+            targetTrFile: trFile,
+            targetGlFile: glFile,
+            translationsOnly: true,
+            upgradeIfBetter: true,
+            localDoc: local,
+          });
+          const effectiveDoc =
+            synced && synced.docUpgraded && synced.doc && Array.isArray(synced.doc.blocks) && synced.doc.blocks.length
+              ? synced.doc
+              : local;
+          if (effectiveDoc !== local) {
+            cacheDocAndIndex(itemKey, effectiveDoc);
+          }
+          // Push back any local-only translations/glossary/annotationsMap (no-op fast-path via stat+sig memo)
+          if (
+            allowPushBack &&
+            !local.restoredFromNote &&
+            typeof Exporter.upsertCacheJSONAttachment === "function"
+          ) {
+            syncFulltextNoteIfEnabled(parent, itemKey, effectiveDoc, null, null, { cacheOnly: true }).catch(() => {});
+          }
+          if (effectiveDoc !== local) {
+            return { doc: effectiveDoc, source: "cache-attachment", restoredFiles: synced.restoredFiles || ["doc.json"] };
+          }
+          if (synced && Array.isArray(synced.restoredFiles) && synced.restoredFiles.length > 0) {
+            return { doc: local, source: "cache-attachment-tr", restoredFiles: synced.restoredFiles };
+          }
+        } else if (
+          allowPushBack &&
+          !hasCloudJson &&
+          !local.restoredFromNote &&
+          typeof Exporter.upsertCacheJSONAttachment === "function"
+        ) {
+          // Lazily upgrade pre-xplat4 local caches into lossless WebDAV-synced JSON attachments
+          syncFulltextNoteIfEnabled(parent, itemKey, local).catch(() => {});
+        }
+        return { doc: local, source: "local", restoredFiles: [] };
+      }
+
+      // 3. Fallback: restore from legacy synced [Agent-Zotero] HTML child note
+      if (!local && typeof Exporter.restoreCacheFromFulltextNote === "function") {
+        const restored = await Exporter.restoreCacheFromFulltextNote(parent, itemKey, Cache, { trFile, glFile });
+        if (restored && restored.doc && Array.isArray(restored.doc.blocks) && restored.doc.blocks.length) {
+          cacheDocAndIndex(itemKey, restored.doc);
+          return { doc: restored.doc, source: "note", restoredFiles: ["doc.json"] };
+        }
+      }
+      return null;
+    })();
+    state.cloudRestoreJobs.set(itemKey, job);
+    try {
+      return await job;
+    } finally {
+      if (state.cloudRestoreJobs.get(itemKey) === job) {
+        state.cloudRestoreJobs.delete(itemKey);
       }
     }
-    return null;
   }
 
   async function maybeRepairCachedDoc(parent, itemKey, doc) {
@@ -1343,8 +1388,20 @@
           throw e;
         }
         if (state.translateJobs.get(itemKey) === job) {
-          emitToTab(itemKey, "translate-error", { message: e && e.message ? e.message : String(e) });
-          pushBgStatusToPanel(parent, "后台翻译失败");
+          const errMsg = e && e.message ? e.message : String(e);
+          const activeBackend = Prefs.get("cliBackend") || "claude";
+          emitToTab(itemKey, "translate-error", {
+            message: errMsg,
+            backend: activeBackend,
+            code: (e && e.code) || "",
+          });
+          pushBgStatusToPanel(parent, `后台翻译失败（建议更换 Agent）`);
+          if (background) {
+            try {
+              const label = (Constants.CLI_PRESETS && Constants.CLI_PRESETS[activeBackend] && Constants.CLI_PRESETS[activeBackend].label) || activeBackend;
+              notify("Agent-Zotero", `使用「${label}」翻译失败：${errMsg}。建议更换 Agent 后重试。`, true);
+            } catch (_) {}
+          }
         }
         try { global.Zotero.logError(e); } catch (_) {}
         if (background) return null;
@@ -1366,14 +1423,27 @@
   function ensurePreparedInBackground(parent, attachment) {
     if (!isServiceEnabled() || !parent || !attachment) return;
     if (typeof attachment.getFilePathAsync !== "function") return;
+    const itemKey = parent.key;
     (async () => {
+      let failed = false;
       try {
         const doc = await ensureParseJob(parent, attachment, { force: false });
         if (doc && Array.isArray(doc.blocks) && doc.blocks.length && Prefs.get("autoTranslateOnOpen") !== false) {
           await ensureTranslateJob(parent, doc, { force: false, background: true });
         }
       } catch (e) {
+        failed = true;
         try { global.Zotero.logError(e); } catch (_) {}
+      } finally {
+        if (
+          !failed &&
+          !state.parseJobs.has(itemKey) &&
+          !state.cleanJobs.has(itemKey) &&
+          !state.translateJobs.has(itemKey)
+        ) {
+          emitToTab(itemKey, "status", { text: "" });
+          pushBgStatusToPanel(parent, "已就绪");
+        }
       }
     })();
   }
@@ -1703,7 +1773,7 @@
       job.finished = true;
       job.currentTitle = "";
       pushBatchParseState();
-      if (!job.aborted && typeof global.setTimeout === "function") {
+      if (typeof global.setTimeout === "function") {
         clearBatchParseAutoHideTimer();
         state.batchParseClearTimer = global.setTimeout(() => {
           state.batchParseClearTimer = null;
@@ -5067,7 +5137,7 @@
       (state.chromeReady
         ? "chrome://agent-zotero/content/agent.html"
         : state.rootURI + "content/agent.html") +
-      `?v=${encodeURIComponent(state.version)}-xplat8&theme=${encodeURIComponent(initTheme)}`;
+      `?v=${encodeURIComponent(state.version)}-xplat9&theme=${encodeURIComponent(initTheme)}`;
     iframe.dataset.azPendingSrc = panelURL;
     panel.style.background = initBg;
     panel.appendChild(iframe);
@@ -5863,12 +5933,205 @@
     } catch (e) {}
   }
 
+  function isAgentZoteroCacheAttachment(item) {
+    try {
+      if (Exporter && typeof Exporter.isCacheJSONAttachment === "function") {
+        return Exporter.isCacheJSONAttachment(item);
+      }
+      if (!item || item.deleted || typeof item.isAttachment !== "function" || !item.isAttachment()) return false;
+      if (typeof item.hasTag === "function" && item.hasTag("Agent-Zotero-Cache")) return true;
+      const fname = String(item.attachmentFilename || "");
+      if (fname === "agent-zotero-cache.json") return true;
+      const title = typeof item.getField === "function" ? String(item.getField("title") || "") : "";
+      return title === "agent-zotero-cache.json";
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function installCacheAttachmentUIHooks() {
+    try {
+      const ItemProto = global.Zotero && global.Zotero.Item && global.Zotero.Item.prototype;
+      if (ItemProto && !state.itemProtoOrig) {
+        const origIconName = ItemProto.getItemTypeIconName;
+        const origImageSrc = ItemProto.getImageSrc;
+        const origDisplayTitle = ItemProto.getDisplayTitle;
+        state.itemProtoOrig = { origIconName, origImageSrc, origDisplayTitle };
+        if (typeof origIconName === "function") {
+          ItemProto.getItemTypeIconName = function (...args) {
+            if (isAgentZoteroCacheAttachment(this)) return "agentZoteroReader";
+            return origIconName.apply(this, args);
+          };
+        }
+        if (typeof origImageSrc === "function") {
+          ItemProto.getImageSrc = function (...args) {
+            if (isAgentZoteroCacheAttachment(this)) return getURI("icons", "icon-16.svg");
+            return origImageSrc.apply(this, args);
+          };
+        }
+        if (typeof origDisplayTitle === "function") {
+          ItemProto.getDisplayTitle = function (...args) {
+            if (isAgentZoteroCacheAttachment(this)) {
+              return (Exporter && Exporter.CACHE_ATTACHMENT_DISPLAY_TITLE) || "全文阅读";
+            }
+            return origDisplayTitle.apply(this, args);
+          };
+        }
+      }
+    } catch (e) {
+      try { global.Zotero.logError(e); } catch (_) {}
+    }
+  }
+
+  function tryWrapFileItemTreeRow(win) {
+    try {
+      if (state.fileRowProtoOrig || !win || typeof win.require !== "function") return;
+      const mod = win.require("zotero/itemTreeRow");
+      const Cls = mod && mod.FileItemTreeRow;
+      if (!Cls || !Cls.prototype || typeof Cls.prototype.getDisplayTitle !== "function") return;
+      const orig = Cls.prototype.getDisplayTitle;
+      state.fileRowProtoOrig = { proto: Cls.prototype, orig };
+      Cls.prototype.getDisplayTitle = function (...args) {
+        if (isAgentZoteroCacheAttachment(this && this.ref)) {
+          return (Exporter && Exporter.CACHE_ATTACHMENT_DISPLAY_TITLE) || "全文阅读";
+        }
+        return orig.apply(this, args);
+      };
+    } catch (e) {}
+  }
+
+  function uninstallCacheAttachmentUIHooks() {
+    try {
+      const ItemProto = global.Zotero && global.Zotero.Item && global.Zotero.Item.prototype;
+      if (ItemProto && state.itemProtoOrig) {
+        if (state.itemProtoOrig.origIconName) ItemProto.getItemTypeIconName = state.itemProtoOrig.origIconName;
+        if (state.itemProtoOrig.origImageSrc) ItemProto.getImageSrc = state.itemProtoOrig.origImageSrc;
+        if (state.itemProtoOrig.origDisplayTitle) ItemProto.getDisplayTitle = state.itemProtoOrig.origDisplayTitle;
+      }
+    } catch (e) {}
+    state.itemProtoOrig = null;
+    try {
+      if (state.fileRowProtoOrig && state.fileRowProtoOrig.proto && state.fileRowProtoOrig.orig) {
+        state.fileRowProtoOrig.proto.getDisplayTitle = state.fileRowProtoOrig.orig;
+      }
+    } catch (e) {}
+    state.fileRowProtoOrig = null;
+  }
+
+  function attachCacheAttachmentStyle(win) {
+    try {
+      const doc = win && win.document;
+      if (!doc || doc.getElementById("az-cache-attachment-style")) return;
+      const style = doc.createElementNS("http://www.w3.org/1999/xhtml", "style");
+      style.id = "az-cache-attachment-style";
+      const iconUrl = getURI("icons", "icon-16.svg");
+      style.textContent =
+        `.icon-item-type[data-item-type="agentZoteroReader"],\n` +
+        `.icon-attachment-type[data-item-type="agentZoteroReader"],\n` +
+        `.focus-states-target .row .icon-item-type[data-item-type="agentZoteroReader"],\n` +
+        `.focus-states-target:focus-within .row.selected .icon-item-type[data-item-type="agentZoteroReader"],\n` +
+        `.focus-states-target .row .icon-attachment-type[data-item-type="agentZoteroReader"],\n` +
+        `.focus-states-target:focus-within .row.selected .icon-attachment-type[data-item-type="agentZoteroReader"] {\n` +
+        `  background: url("${iconUrl}") no-repeat center / contain !important;\n` +
+        `}\n`;
+      const parent = doc.head || doc.documentElement;
+      if (parent) parent.appendChild(style);
+      const prev = state.windowCleanup.get(win) || [];
+      prev.push(() => removeElementById(doc, "az-cache-attachment-style"));
+      state.windowCleanup.set(win, prev);
+    } catch (e) {}
+  }
+
+  function attachViewAttachmentHook(win) {
+    try {
+      const targets = [];
+      if (win && win.ZoteroPane && typeof win.ZoteroPane.viewAttachment === "function") {
+        targets.push(win.ZoteroPane);
+      }
+      if (
+        win &&
+        win.ZoteroPane_Local &&
+        win.ZoteroPane_Local !== win.ZoteroPane &&
+        typeof win.ZoteroPane_Local.viewAttachment === "function"
+      ) {
+        targets.push(win.ZoteroPane_Local);
+      }
+      if (!targets.length) return;
+      const saved = state.viewAttachmentHooks.get(win) || [];
+      for (const pane of targets) {
+        if (saved.some((entry) => entry.pane === pane)) continue;
+        const origViewAttachment = pane.viewAttachment;
+        pane.viewAttachment = async function (itemIDs, event, noLocateOnMissing, extraData) {
+          try {
+            const ids = Array.isArray(itemIDs) ? itemIDs : itemIDs !== undefined && itemIDs !== null ? [itemIDs] : [];
+            const remainingIDs = [];
+            let handledCache = false;
+            for (const rawID of ids) {
+              const att =
+                global.Zotero && global.Zotero.Items
+                  ? typeof global.Zotero.Items.getAsync === "function"
+                    ? await global.Zotero.Items.getAsync(rawID)
+                    : global.Zotero.Items.get(rawID)
+                  : null;
+              if (isAgentZoteroCacheAttachment(att)) {
+                handledCache = true;
+                const parentTarget = att.parentItem || att;
+                await openMarkdownReader(parentTarget, { ownerWin: win, cacheAttachment: att });
+              } else {
+                remainingIDs.push(rawID);
+              }
+            }
+            if (handledCache && remainingIDs.length === 0) return;
+            if (handledCache) {
+              return origViewAttachment.call(this, remainingIDs, event, noLocateOnMissing, extraData);
+            }
+          } catch (e) {
+            try { global.Zotero.logError(e); } catch (_) {}
+          }
+          return origViewAttachment.call(this, itemIDs, event, noLocateOnMissing, extraData);
+        };
+        saved.push({ pane, origViewAttachment });
+      }
+      state.viewAttachmentHooks.set(win, saved);
+      const prev = state.windowCleanup.get(win) || [];
+      prev.push(() => {
+        const list = state.viewAttachmentHooks.get(win) || [];
+        for (const entry of list) {
+          try {
+            entry.pane.viewAttachment = entry.origViewAttachment;
+          } catch (e) {}
+        }
+        state.viewAttachmentHooks.delete(win);
+      });
+      state.windowCleanup.set(win, prev);
+    } catch (e) {}
+  }
+
+  function refreshItemTreeRows(win) {
+    try {
+      const pane = win && win.ZoteroPane;
+      if (pane && pane.itemsView && typeof pane.itemsView.refreshAndMaintainSelection === "function") {
+        pane.itemsView.refreshAndMaintainSelection();
+      } else if (pane && pane.itemsView && typeof pane.itemsView.refresh === "function") {
+        pane.itemsView.refresh();
+      }
+    } catch (e) {}
+  }
+
   async function openMarkdownReader(item, options = {}) {
     try {
       const { parent, attachment } = resolveRegularAndAttachment(item);
       if (!parent) return;
-      if (!attachment) {
-        notify("Agent-Zotero", "该文献条目下没有可解析的 PDF 附件。", true);
+      const cacheAtt =
+        (options && options.cacheAttachment) ||
+        (Exporter && typeof Exporter.findExistingCacheAttachment === "function"
+          ? Exporter.findExistingCacheAttachment(parent)
+          : null);
+      const hasLocalDoc =
+        state.docMemory.has(parent.key) ||
+        Boolean(await Cache.readJSON(parent.key, "doc.json", null));
+      if (!attachment && !cacheAtt && !hasLocalDoc) {
+        notify("Agent-Zotero", "该文献条目下没有可解析的 PDF 附件或缓存。", true);
         return;
       }
 
@@ -5894,7 +6157,7 @@
           if (options.autoTranslate && existing.iframe && existing.iframe.contentWindow) {
             existing.iframe.contentWindow.postMessage({ type: "cc-auto-translate" }, "*");
           }
-          ensurePreparedInBackground(parent, attachment);
+          if (attachment) ensurePreparedInBackground(parent, attachment);
           return;
         } catch (e) {
           state.openTabs.delete(itemKey);
@@ -5952,8 +6215,18 @@
         "display:flex;flex-direction:column;width:100%;height:100%;min-width:0;min-height:0;flex:1;";
       container.appendChild(iframe);
 
-      // Start background PDF -> MD conversion and translation immediately on opening 全文
-      ensurePreparedInBackground(parent, attachment);
+      // Start background PDF -> MD conversion and translation immediately on opening 全文 (when PDF exists)
+      if (attachment) {
+        ensurePreparedInBackground(parent, attachment);
+      } else {
+        ensureCacheRestoredFromCloud(parent, itemKey, Prefs.getAll(), { allowPushBack: false })
+          .then((res) => {
+            if (res && res.doc) {
+              emitToTab(itemKey, "doc-ready", res.doc);
+            }
+          })
+          .catch(() => {});
+      }
     } catch (e) {
       global.Zotero.logError(e);
       notify("Agent-Zotero", `无法打开双语对照页：${e.message || e}`, true);
@@ -6767,6 +7040,13 @@
         global.Zotero.logError(e);
       }
       try {
+        tryWrapFileItemTreeRow(win);
+        attachCacheAttachmentStyle(win);
+        attachViewAttachmentHook(win);
+      } catch (e) {
+        global.Zotero.logError(e);
+      }
+      try {
         if (typeof win.matchMedia === "function") {
           const mq = win.matchMedia("(prefers-color-scheme: dark)");
           const onSchemeChange = () => broadcastThemeChange(win);
@@ -6866,6 +7146,11 @@
 
     await registerPrefsPane();
     try {
+      installCacheAttachmentUIHooks();
+    } catch (e) {
+      global.Zotero.logError(e);
+    }
+    try {
       registerReaderListeners();
     } catch (e) {
       global.Zotero.logError(e);
@@ -6875,6 +7160,7 @@
     for (const win of wins) {
       cleanupZombieTabs(win);
       onMainWindowLoad(win);
+      refreshItemTreeRows(win);
     }
 
     // Retroactively inject toolbar buttons into PDF tabs already open at startup/install
@@ -6931,7 +7217,7 @@
                   if (!entry || !entry.parent) continue;
                   const { parent: p } = resolveRegularAndAttachment(entry.parent);
                   if (!p) continue;
-                  ensureCacheRestoredFromCloud(p, key, curPrefs)
+                  ensureCacheRestoredFromCloud(p, key, curPrefs, { allowPushBack: false })
                     .then((res) => {
                       if (!res || !Array.isArray(res.restoredFiles) || !res.restoredFiles.length) return;
                       if (typeof entry.reloadFromCloud === "function") {
@@ -6985,6 +7271,8 @@
     if (state.cloudSyncPendingLibs) {
       state.cloudSyncPendingLibs.clear();
     }
+    state.cloudRestoreJobs.clear();
+    uninstallCacheAttachmentUIHooks();
 
     cancelAgentPanelAnim();
 

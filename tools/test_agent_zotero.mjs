@@ -3901,8 +3901,8 @@ await test("Cloud-sync note metadata round-trip, isItemParseCached fallback, 5s 
     "isItemParseCached must recognize Zotero cloud-synced fulltext notes",
   );
   assert.ok(
-    companionJs.includes("?v=${encodeURIComponent(state.version)}-xplat8&theme=${encodeURIComponent(initTheme)}"),
-    "companion.js must pass xplat8 cache-buster and initial theme query param",
+    companionJs.includes("?v=${encodeURIComponent(state.version)}-xplat9&theme=${encodeURIComponent(initTheme)}"),
+    "companion.js must pass xplat9 cache-buster and initial theme query param",
   );
   assert.ok(
     companionJs.includes('iframe.addEventListener("load"') &&
@@ -3914,8 +3914,8 @@ await test("Cloud-sync note metadata round-trip, isItemParseCached fallback, 5s 
   // 3. agent.html sets initial theme/background inline before CSS/JS loads
   const agentHtml = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.html"), "utf8");
   assert.ok(
-    agentHtml.includes("agent.css?v=0.99.0-xplat8") && agentHtml.includes("agent.js?v=0.99.0-xplat8"),
-    "agent.html must use xplat8 cache-buster",
+    agentHtml.includes("agent.css?v=0.99.0-xplat9") && agentHtml.includes("agent.js?v=0.99.0-xplat9"),
+    "agent.html must use xplat9 cache-buster",
   );
   assert.ok(
     agentHtml.includes("[?&]theme=(black|dark|light)") && agentHtml.indexOf("theme=(black|dark|light)") < agentHtml.indexOf("agent.css"),
@@ -4480,6 +4480,74 @@ await test("Agent registry drops gemini-cli, adds doubao-work + workbuddy, and l
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
+});
+
+await test("xplat9: translate-error switch-agent banner, clickable 全文阅读 cache JSON & stat memo, sticky status auto-clear, refined prompts, and selection copy button", async () => {
+  const readerHtml = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.html"), "utf8");
+  const readerCss = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.css"), "utf8");
+  const readerJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/reader.js"), "utf8");
+  const agentHtml = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.html"), "utf8");
+  const agentJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/content/agent.js"), "utf8");
+  const companionJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/companion.js"), "utf8");
+  const exporterJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/exporter.js"), "utf8");
+  const chunkerSrc = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/chunker.js"), "utf8");
+  const constantsSrc = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/constants.js"), "utf8");
+
+  // 1. Issue 1: Translate failure prompts switching Agent with inline controls
+  assert.ok(readerHtml.includes('id="warn-backend-select"') && readerHtml.includes('id="btn-warn-switch-retry"'));
+  assert.ok(readerCss.includes(".zr-warn-actions") && readerCss.includes(".zr-warn-btn-primary"));
+  assert.ok(readerJs.includes("showTranslateFailureBanner") && readerJs.includes("populateWarnBackendSelect"));
+  assert.ok(companionJs.includes("后台翻译失败（建议更换 Agent）") && companionJs.includes("backend: activeBackend"));
+
+  // Chunker must throw EMPTY_TRANSLATION when pending > 0 and model yields 0 blocks
+  const cCtx = {};
+  vm.runInNewContext(constantsSrc, cCtx);
+  const kCtx = { CLICompanionConstants: cCtx.CLICompanionConstants };
+  vm.runInNewContext(chunkerSrc, kCtx);
+  await assert.rejects(
+    () =>
+      kCtx.CLICompanionChunker.translateAll({
+        blocks: [{ id: "b1", type: "paragraph", text: "Hello academic world." }],
+        existingTranslations: {},
+        glossary: [],
+        runner: { run: async () => ({ text: "" }) },
+        prefs: { cliBackend: "codex", targetLang: "简体中文", translateChunkChars: 0, timeoutSeconds: 60 },
+      }),
+    (err) => err && err.code === "EMPTY_TRANSLATION" && /codex/.test(err.message),
+    "empty translation response must throw EMPTY_TRANSLATION naming the failed backend",
+  );
+
+  // 2. Issue 2: Cache JSON attachment displays as 全文阅读 with agent-zotero icon, opens reader, and uses stat memo
+  assert.ok(exporterJs.includes('CACHE_ATTACHMENT_DISPLAY_TITLE = "全文阅读"'));
+  assert.ok(exporterJs.includes("statFileSafe") && exporterJs.includes("_cacheStatMemo"));
+  assert.ok(companionJs.includes("installCacheAttachmentUIHooks") && companionJs.includes('"agentZoteroReader"'));
+  assert.ok(companionJs.includes("attachViewAttachmentHook") && companionJs.includes("attachCacheAttachmentStyle"));
+  assert.ok(companionJs.includes("cloudRestoreJobs") && companionJs.includes("allowPushBack: false"));
+  assert.ok(companionJs.includes("if (!attachment && !cacheAtt && !hasLocalDoc)"), "openMarkdownReader must allow opening from cache JSON without PDF");
+
+  // 3. Issue 3: Working/completion status notices auto-clear in both reader and sidebar
+  assert.ok(readerJs.includes("已从云同步") && readerJs.includes("clearProgressBar()"));
+  assert.ok(readerJs.includes("isErrorNotice || !isActiveNotice"), "reader status bar must auto-hide non-active notices");
+  assert.ok(agentJs.includes("clearStatusHideTimer") && agentJs.includes("state.batchBarHideTimer"));
+  assert.ok(agentJs.includes("switchedItem && payload.statusText === undefined"), "sidebar must clear stale status when switching items");
+  assert.ok(companionJs.includes("pushBgStatusToPanel(parent, \"已就绪\");") && companionJs.includes("emitToTab(itemKey, \"status\", { text: \"\" });"));
+  assert.ok(agentHtml.includes("?v=0.99.0-xplat9") && readerHtml.includes("?v=0.99.0-xplat9"));
+
+  // 4. Issue 4: Refined prompts preserve academic standards and upgrade legacy defaults
+  const C = cCtx.CLICompanionConstants;
+  assert.ok(C.DEFAULT_PREFS.translateSystemPrompt.includes("identification→识别策略"));
+  assert.ok(C.DEFAULT_PREFS.translateSystemPrompt.includes("严守原文声称边界"));
+  assert.ok(C.DEFAULT_PREFS.explainSystemPrompt.includes("证据分层"));
+  assert.ok(C.DEFAULT_PREFS.explainSystemPrompt.includes("Toulmin"));
+  assert.ok(C.SUMMARY_PROMPT.includes("核心问题、研究类型与一句话主旨"));
+  assert.ok(C.QUICK_PROMPTS[0].prompt.includes("紧扣用户选中的这段原话"));
+  assert.ok(C.GLOSSARY_PROMPT.includes("学科多义词"));
+  assert.ok(companionJs.includes('!curTr.includes("identification→识别策略")'));
+
+  // 5. Issue 5: Selection floating pill has Copy button with clipboard fallback & hides 精翻 on translated selections
+  assert.ok(readerHtml.includes('id="btn-sel-copy"'), "selection pill must include Copy button");
+  assert.ok(readerJs.includes("copyTextToClipboard") && readerJs.includes("fallbackCopyText"));
+  assert.ok(readerJs.includes('const trBtn = $("btn-sel-translate");') && readerJs.includes("trBtn.hidden = isTr;"), "must hide 精翻 button when selecting translated text");
 });
 
 console.log(`\nALL ${passed} smoke tests passed!`);

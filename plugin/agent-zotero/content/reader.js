@@ -3583,15 +3583,118 @@
 
   /* ================= Translation Runner ================= */
 
+  function populateWarnBackendSelect(failedBackend) {
+    const sel = $("warn-backend-select");
+    if (!sel) return "";
+    sel.textContent = "";
+    const candidates = [];
+    const seen = new Set();
+    const presets = state.presets || {};
+    const detected = state.detected || {};
+    // Prefer detected non-failed backends first, then other core presets
+    for (const [id, preset] of Object.entries(presets)) {
+      if (!preset || id === failedBackend || id === "custom" || seen.has(id)) continue;
+      if (detected[id]) {
+        candidates.push({ id, label: `● ${preset.label || id}` });
+        seen.add(id);
+      }
+    }
+    for (const id of ["claude", "codex", "agy", "pi", "opencode", "kimi"]) {
+      if (id === failedBackend || seen.has(id) || !presets[id]) continue;
+      candidates.push({ id, label: `${detected[id] ? "●" : "○"} ${presets[id].label || id}` });
+      seen.add(id);
+    }
+    for (const c of candidates) {
+      const opt = document.createElement("option");
+      opt.value = c.id;
+      opt.textContent = c.label;
+      sel.appendChild(opt);
+    }
+    sel.hidden = candidates.length === 0;
+    const swBtn = $("btn-warn-switch-retry");
+    if (swBtn) swBtn.hidden = candidates.length === 0;
+    return candidates.length ? candidates[0].id : "";
+  }
+
+  function clearWarnBanner() {
+    const banner = $("warn-banner");
+    const acts = $("warn-actions");
+    if (acts) acts.hidden = true;
+    if (banner) {
+      banner.hidden = true;
+      delete banner.dataset.kind;
+    }
+  }
+
+  function showTranslateFailureBanner(rawMsg, failedBackend = "") {
+    const msg = String(rawMsg || "未知错误").trim();
+    const backend = String(failedBackend || state.prefs.cliBackend || "").trim();
+    const presetLabel = (state.presets && state.presets[backend] && state.presets[backend].label) || backend || "当前 Agent";
+    const banner = $("warn-banner");
+    const txt = $("warn-text");
+    const acts = $("warn-actions");
+    if (!banner || !txt) {
+      showToast(`使用「${presetLabel}」翻译失败：${msg}。建议更换 Agent 后重试。`, 6000);
+      return;
+    }
+    const nextAlt = populateWarnBackendSelect(backend);
+    txt.textContent = nextAlt
+      ? `使用「${presetLabel}」翻译失败：${msg}。建议切换其他 Agent 后重试。`
+      : `使用「${presetLabel}」翻译失败：${msg}。请检查 Agent 登录/网络状态或更换后重试。`;
+    banner.dataset.kind = "translate-error";
+    if (acts) acts.hidden = false;
+    banner.hidden = false;
+    showToast(`翻译失败（${presetLabel}），建议更换 Agent 重试`, 4500);
+  }
+
+  function copyTextToClipboard(text) {
+    const value = String(text || "");
+    if (!value) return Promise.resolve(false);
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      return navigator.clipboard.writeText(value).then(
+        () => true,
+        () => fallbackCopyText(value),
+      );
+    }
+    return Promise.resolve(fallbackCopyText(value));
+  }
+
+  function fallbackCopyText(value) {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = value;
+      ta.setAttribute("readonly", "readonly");
+      ta.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0;";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = Boolean(document.execCommand && document.execCommand("copy"));
+      ta.remove();
+      return ok;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function clearProgressBar() {
+    clearTimeout(state.statusHideTimer);
+    state.statusHideTimer = null;
+    if ($("progress-wrap")) $("progress-wrap").hidden = true;
+    if ($("progress-text")) $("progress-text").textContent = "";
+  }
+
   async function startTranslateAll(force = false) {
     if (shouldSkipTranslation(state.doc)) {
       showToast("当前目标语言为中文，中文文献仅显示原文无需翻译");
       return;
     }
     if (state.translating || !state.bridge) return;
+    if ($("warn-banner")?.dataset?.kind === "translate-error") {
+      clearWarnBanner();
+    }
     state.translating = true;
     $("btn-translate").hidden = true;
     $("btn-stop-translate").hidden = false;
+    clearTimeout(state.statusHideTimer);
     $("progress-wrap").hidden = false;
     $("progress-text").textContent = "准备翻译…";
     try {
@@ -3606,14 +3709,13 @@
       if (e && e.name === "AbortError") {
         showToast("已暂停翻译（进度已自动缓存，下次可继续）");
       } else {
-        showToast(`翻译出错：${e.message || e}`, 4500);
+        showTranslateFailureBanner(e && e.message ? e.message : e, state.prefs.cliBackend);
       }
     } finally {
       state.translating = false;
       $("btn-translate").hidden = false;
       $("btn-stop-translate").hidden = true;
-      $("progress-wrap").hidden = true;
-      $("progress-text").textContent = "";
+      clearProgressBar();
       updateMetaBar();
     }
   }
@@ -3632,26 +3734,26 @@
       }
       clearTimeout(state.statusHideTimer);
       if (!txt || /^已就绪$/.test(txt)) {
-        if (!state.translating) {
-          $("progress-wrap").hidden = true;
-          $("progress-text").textContent = "";
-        }
+        if (!state.translating) clearProgressBar();
         return;
       }
-      const isDoneNotice = /完成|已保存|已修复|已恢复|已提取/.test(txt);
+      const isErrorNotice = /失败|出错|超限|错误/.test(txt);
+      const isDoneNotice =
+        !isErrorNotice && /完成|已保存|已修复|已恢复|已提取|已补全|已暂停|已从云同步|已从同步笔记|恢复缓存|补全译文/.test(txt);
+      const isActiveNotice = !isDoneNotice && !isErrorNotice && /正在|后台|第\s*\d+\/\d+\s*批|准备/.test(txt);
       if (isDoneNotice && state.translating) {
         showToast(txt, 3000);
         return;
       }
       $("progress-wrap").hidden = false;
       $("progress-text").textContent = txt;
-      if (isDoneNotice) {
+      if (isDoneNotice || isErrorNotice || !isActiveNotice) {
+        const delay = isErrorNotice ? 6000 : 3000;
         state.statusHideTimer = setTimeout(() => {
           if (!state.translating && $("progress-text").textContent === txt) {
-            $("progress-wrap").hidden = true;
-            $("progress-text").textContent = "";
+            clearProgressBar();
           }
-        }, 3000);
+        }, delay);
       }
       return;
     }
@@ -3682,8 +3784,7 @@
       state.doc = payload;
       $("loading-state").hidden = true;
       if (!state.translating) {
-        $("progress-wrap").hidden = true;
-        $("progress-text").textContent = "";
+        clearProgressBar();
       }
       renderBlocks();
       if (state.bridge && typeof state.bridge.refreshAnnotations === "function") {
@@ -3704,8 +3805,10 @@
       state.translating = false;
       $("btn-translate").hidden = false;
       $("btn-stop-translate").hidden = true;
-      $("progress-wrap").hidden = true;
-      $("progress-text").textContent = "";
+      clearProgressBar();
+      if ($("warn-banner")?.dataset?.kind === "translate-error") {
+        clearWarnBanner();
+      }
       renderOutline();
       updateMetaBar();
       return;
@@ -3714,8 +3817,7 @@
       state.translating = false;
       $("btn-translate").hidden = false;
       $("btn-stop-translate").hidden = true;
-      $("progress-wrap").hidden = true;
-      $("progress-text").textContent = "";
+      clearProgressBar();
       updateMetaBar();
       return;
     }
@@ -3723,19 +3825,24 @@
       state.translating = false;
       $("btn-translate").hidden = false;
       $("btn-stop-translate").hidden = true;
-      $("progress-wrap").hidden = true;
-      $("progress-text").textContent = "";
+      clearProgressBar();
       updateMetaBar();
-      if (payload && payload.message) showToast(`翻译出错：${payload.message}`, 4500);
+      showTranslateFailureBanner(
+        (payload && payload.message) || "翻译中断或无响应",
+        (payload && payload.backend) || state.prefs.cliBackend,
+      );
       return;
     }
     if (type === "translate-progress") {
       const { done = 0, total = 0, phase } = payload || {};
       const pct = total ? Math.round((done / total) * 100) : 0;
       if (phase === "done") {
-        $("progress-wrap").hidden = true;
-        $("progress-text").textContent = "";
+        clearProgressBar();
         return;
+      }
+      clearTimeout(state.statusHideTimer);
+      if ($("warn-banner")?.dataset?.kind === "translate-error") {
+        clearWarnBanner();
       }
       $("progress-wrap").hidden = false;
       $("progress-bar").style.setProperty("--pct", `${pct}%`);
@@ -4156,7 +4263,33 @@
     });
 
     $("btn-close-warn")?.addEventListener("click", () => {
-      $("warn-banner").hidden = true;
+      clearWarnBanner();
+    });
+    $("btn-warn-retry")?.addEventListener("click", () => {
+      clearWarnBanner();
+      startTranslateAll(false);
+    });
+    $("btn-warn-switch-retry")?.addEventListener("click", () => {
+      const warnSel = $("warn-backend-select");
+      const nextBackend = warnSel ? String(warnSel.value || "").trim() : "";
+      if (!nextBackend) return;
+      state.prefs.cliBackend = nextBackend;
+      const topSel = $("sel-backend");
+      if (topSel) {
+        const exists = Array.from(topSel.options).some((o) => o.value === nextBackend);
+        if (!exists) {
+          const opt = document.createElement("option");
+          opt.value = nextBackend;
+          opt.textContent = nextBackend;
+          topSel.appendChild(opt);
+        }
+        topSel.value = nextBackend;
+      }
+      if (state.bridge) state.bridge.setPref("cliBackend", nextBackend);
+      clearWarnBanner();
+      const label = (state.presets && state.presets[nextBackend] && state.presets[nextBackend].label) || nextBackend;
+      showToast(`已切换为「${label}」，开始重试翻译…`);
+      startTranslateAll(false);
     });
 
     // Selection floating pill inside reader -> routes to independent Agent-Zotero sidebar
@@ -4171,15 +4304,20 @@
         }
         const rect = sel.getRangeAt(0).getBoundingClientRect();
         const anchorEl = sel.anchorNode && (sel.anchorNode.nodeType === 1 ? sel.anchorNode : sel.anchorNode.parentElement);
+        const focusEl = sel.focusNode && (sel.focusNode.nodeType === 1 ? sel.focusNode : sel.focusNode.parentElement);
         const blkEl = anchorEl && anchorEl.closest ? anchorEl.closest(".cc-block") : null;
         const blkId = (blkEl && blkEl.dataset && blkEl.dataset.blockId) || "";
         const pgBtn = blkEl ? blkEl.querySelector(".cc-page-ref") : null;
         const pg = (pgBtn && pgBtn.dataset && parseInt(pgBtn.dataset.page, 10)) || "";
-        const isTr = Boolean(anchorEl && anchorEl.closest && anchorEl.closest(".cc-col-dst"));
+        const isTr =
+          Boolean(anchorEl && anchorEl.closest && anchorEl.closest(".cc-col-dst, .cc-fn-tr, .zr-fn-pop-tr")) &&
+          Boolean(!focusEl || (focusEl.closest && focusEl.closest(".cc-col-dst, .cc-fn-tr, .zr-fn-pop-tr")));
         pill.dataset.text = txt;
         pill.dataset.blockId = blkId;
         pill.dataset.page = String(pg || "");
         pill.dataset.isTranslation = isTr ? "1" : "";
+        const trBtn = $("btn-sel-translate");
+        if (trBtn) trBtn.hidden = isTr;
         pill.hidden = false;
         const pw = pill.offsetWidth || 276;
         pill.style.left = `${Math.max(10, Math.min(window.innerWidth - pw - 10, rect.left + rect.width / 2 - pw / 2))}px`;
@@ -4224,6 +4362,13 @@
         blockId,
         page,
       });
+    });
+    $("btn-sel-copy")?.addEventListener("click", async () => {
+      const txt = pill.dataset.text || (window.getSelection && window.getSelection().toString().trim()) || "";
+      pill.hidden = true;
+      if (!txt) return;
+      const ok = await copyTextToClipboard(txt);
+      showToast(ok ? "已复制到剪贴板" : "复制失败，请使用快捷键 Ctrl/⌘+C");
     });
 
     // PDF Note Composer Popover
@@ -4429,11 +4574,13 @@
       renderBlocks();
       if (state.doc.warnings && state.doc.warnings.length) {
         $("warn-text").textContent = state.doc.warnings.join(" | ");
+        if ($("warn-actions")) $("warn-actions").hidden = true;
+        delete $("warn-banner").dataset.kind;
         $("warn-banner").hidden = false;
-      } else {
-        $("warn-banner").hidden = true;
+      } else if ($("warn-banner")?.dataset?.kind !== "translate-error") {
+        clearWarnBanner();
       }
-      $("progress-wrap").hidden = true;
+      if (!state.translating) clearProgressBar();
     } catch (e) {
       $("loading-text").textContent = `解析失败：${e.message || e}`;
     }
@@ -4551,6 +4698,22 @@
           $("progress-wrap").hidden = false;
           $("progress-text").textContent = "后台正在翻译全文…";
         }
+        // Guard against race where background job ended between getInitialState() and listener setup
+        setTimeout(async () => {
+          if (!state.translating || !state.bridge || typeof state.bridge.getInitialState !== "function") return;
+          try {
+            const latest = await state.bridge.getInitialState();
+            if (latest && !latest.translating && state.translating) {
+              state.translating = false;
+              if (latest.translations) state.translations = Object.assign({}, latest.translations);
+              $("btn-translate").hidden = false;
+              $("btn-stop-translate").hidden = true;
+              clearProgressBar();
+              renderOutline();
+              updateMetaBar();
+            }
+          } catch (e) {}
+        }, 4000);
       } else if ((autoTranslate || (state.prefs.autoTranslateOnOpen !== false && !init.translatePaused)) && state.doc) {
         const { missing } = countTranslationProgress(state.doc, state.translations);
         if (missing > 0) {

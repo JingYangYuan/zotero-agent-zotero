@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Agent-Zotero · 双语阅读</title>
-  <link rel="stylesheet" href="reader.css?v=0.99.0" />
+  <link rel="stylesheet" href="reader.css?v=0.99.0-xplat9" />
 </head>
 <body class="mode-stacked">
   <header class="zr-toolbar">
@@ -163,7 +163,12 @@
   </div>
 
   <div id="warn-banner" class="zr-warn" hidden>
-    <span id="warn-text"></span>
+    <span id="warn-text" class="zr-warn-text"></span>
+    <div id="warn-actions" class="zr-warn-actions" hidden>
+      <select id="warn-backend-select" class="zr-warn-select" title="选择其他 Agent"></select>
+      <button id="btn-warn-switch-retry" type="button" class="zr-warn-btn zr-warn-btn-primary">切换并重试</button>
+      <button id="btn-warn-retry" type="button" class="zr-warn-btn">重试</button>
+    </div>
     <button id="btn-close-warn" class="zr-icon-btn" title="关闭提示">✕</button>
   </div>
 
@@ -251,6 +256,7 @@
     <button id="btn-sel-translate">精翻</button>
     <button id="btn-sel-critique">追问</button>
     <button id="btn-sel-quote">引用</button>
+    <button id="btn-sel-copy" title="复制选中文字">复制</button>
     <button id="btn-sel-note">笔记</button>
   </div>
 
@@ -293,6 +299,6 @@
   <!-- Floating Return Pill after jumping to a reference -->
   <button id="ref-return-pill" type="button" class="zr-ref-return" hidden title="返回刚才的引用段落（Alt+←）">↩ 返回原文</button>
 
-  <script src="reader.js?v=0.99.0"></script>
+  <script src="reader.js?v=0.99.0-xplat9"></script>
 </body>
 </html>

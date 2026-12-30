@@ -13,8 +13,10 @@
     literatureReviewLabel: "综述",
     batchParsePrompt: null,
     batchParse: null,
+    batchBarHideTimer: null,
     batchModalTimer: null,
     batchModalPaused: false,
+    statusClearTimer: null,
     sessions: [],
     activeSessionId: "",
     messages: [],
@@ -844,16 +846,41 @@
     updateActiveTurnFromScroll();
   }
 
+  function clearStatusHideTimer() {
+    if (state.statusClearTimer) {
+      clearTimeout(state.statusClearTimer);
+      state.statusClearTimer = null;
+    }
+  }
+
   function updateStreamingUI(flag, status) {
     state.streaming = Boolean(flag);
     $("btn-stop").hidden = !state.streaming;
     $("btn-send").disabled = state.streaming;
-    const txt = status || (state.streaming ? "输出中…" : "已就绪");
+    clearStatusHideTimer();
+    const txt = status !== undefined ? String(status || "").trim() : state.streaming ? "输出中…" : "已就绪";
+    state.statusText = txt || (state.streaming ? "输出中…" : "已就绪");
     const el = $("az-status");
-    if (el) {
-      el.textContent = txt;
-      const quiet = !state.streaming && (txt === "已就绪" || txt === "已清空" || !txt);
-      el.hidden = quiet;
+    if (!el) return;
+    el.textContent = txt;
+    const isQuiet = !state.streaming && (!txt || txt === "已就绪" || txt === "已清空" || txt === "已关闭");
+    if (isQuiet) {
+      el.hidden = true;
+      return;
+    }
+    el.hidden = false;
+    if (!state.streaming) {
+      const isError = /失败|错误|出错|超限/.test(txt);
+      const isTransientDone = /完成|已恢复|已补全|已暂停|已保存|已修复|已提取|已同步/.test(txt);
+      const delay = isError ? 8000 : isTransientDone ? 3500 : 5000;
+      state.statusClearTimer = setTimeout(() => {
+        state.statusClearTimer = null;
+        if (!state.streaming && el.textContent === txt) {
+          el.hidden = true;
+          el.textContent = "";
+          state.statusText = "已就绪";
+        }
+      }, delay);
     }
   }
 
@@ -1240,6 +1267,10 @@
     state.batchParse = bp || null;
     const bar = $("az-batch-bar");
     if (!bar) return;
+    if (state.batchBarHideTimer) {
+      clearTimeout(state.batchBarHideTimer);
+      state.batchBarHideTimer = null;
+    }
     if (!bp || !bp.total) {
       bar.hidden = true;
       return;
@@ -1261,6 +1292,15 @@
     const stopBtn = $("az-batch-stop");
     if (stopBtn) stopBtn.textContent = bp.running ? "停止" : "关闭";
     bar.hidden = false;
+    if (!bp.running && bp.finished) {
+      state.batchBarHideTimer = setTimeout(() => {
+        state.batchBarHideTimer = null;
+        if (state.batchParse && !state.batchParse.running && state.batchParse.finished) {
+          bar.hidden = true;
+          state.batchParse = null;
+        }
+      }, 5000);
+    }
   }
 
   function renderChips() {
@@ -1384,11 +1424,15 @@
       renderBatchParseBar(payload.batchParse);
     }
     if (payload.itemKey !== undefined) {
-      if (payload.itemKey !== state.itemKey && !payload.pendingQuote) {
+      const switchedItem = payload.itemKey !== state.itemKey;
+      if (switchedItem && !payload.pendingQuote) {
         state.pendingQuote = null;
         renderPendingQuote();
       }
       state.itemKey = payload.itemKey;
+      if (switchedItem && payload.statusText === undefined && !payload.streaming) {
+        updateStreamingUI(false, "已就绪");
+      }
     }
     if (payload.pendingQuote !== undefined) {
       state.pendingQuote = payload.pendingQuote && payload.pendingQuote.text ? payload.pendingQuote : null;
@@ -1703,6 +1747,9 @@
       }
     });
     $("btn-new-tab")?.addEventListener("click", () => state.bridge?.createSession?.());
+    $("az-status")?.addEventListener("click", () => {
+      if (!state.streaming) updateStreamingUI(false, "已就绪");
+    });
     $("az-pq-clear")?.addEventListener("click", () => {
       state.pendingQuote = null;
       renderPendingQuote();

@@ -256,7 +256,44 @@
   const FULLTEXT_NOTE_TAG = "Agent-Zotero-Fulltext";
   const CACHE_JSON_FILENAME = "agent-zotero-cache.json";
   const CACHE_JSON_TAG = "Agent-Zotero-Cache";
+  const CACHE_ATTACHMENT_DISPLAY_TITLE = "全文阅读";
   const CACHE_SCHEMA_VERSION = 1;
+  const _cacheStatMemo = new Map(); // fp -> { size, mtime, sig, itemKey }
+
+  function isCacheJSONAttachment(att) {
+    try {
+      if (!att || att.deleted || (typeof att.isAttachment === "function" && !att.isAttachment())) return false;
+      if (typeof att.hasTag === "function" && att.hasTag(CACHE_JSON_TAG)) return true;
+      const fname = String(att.attachmentFilename || "");
+      if (fname === CACHE_JSON_FILENAME) return true;
+      const title = typeof att.getField === "function" ? String(att.getField("title") || "") : "";
+      if (title === CACHE_JSON_FILENAME) return true;
+      if (
+        title === CACHE_ATTACHMENT_DISPLAY_TITLE &&
+        typeof att.hasTag === "function" &&
+        att.hasTag("Agent-Zotero")
+      ) {
+        return true;
+      }
+      return false;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  async function statFileSafe(fp) {
+    try {
+      if (!fp || !global.IOUtils || typeof global.IOUtils.stat !== "function") return null;
+      const st = await global.IOUtils.stat(fp);
+      if (!st) return null;
+      return {
+        size: Number(st.size ?? -1),
+        mtime: Number(st.lastModified ?? st.mtime ?? -1),
+      };
+    } catch (e) {
+      return null;
+    }
+  }
 
   function buildBilingualNoteHTML(item, doc, translations = {}, glossary = []) {
     const title = getItemTitle(item);
@@ -647,11 +684,7 @@
       const ids = parentItem.getAttachments() || [];
       for (const id of ids) {
         const att = global.Zotero.Items.get(id);
-        if (!att || att.deleted || (typeof att.isAttachment === "function" && !att.isAttachment())) continue;
-        const hasTag = typeof att.hasTag === "function" && att.hasTag(CACHE_JSON_TAG);
-        const title = typeof att.getField === "function" ? String(att.getField("title") || "") : "";
-        const fname = String(att.attachmentFilename || "");
-        if (hasTag || title === CACHE_JSON_FILENAME || fname === CACHE_JSON_FILENAME) {
+        if (isCacheJSONAttachment(att)) {
           return att;
         }
       }
@@ -857,6 +890,18 @@
           fp = typeof existing.getFilePathAsync === "function" ? await existing.getFilePathAsync() : "";
         } catch (e) {}
         if (fp) {
+          const prevStat = await statFileSafe(fp);
+          const memo = _cacheStatMemo.get(fp);
+          const nextSig = bundleSignature(bundle);
+          if (
+            prevStat &&
+            memo &&
+            memo.size === prevStat.size &&
+            memo.mtime === prevStat.mtime &&
+            memo.sig === nextSig
+          ) {
+            return existing;
+          }
           let prevBundle = null;
           try {
             if (global.IOUtils?.exists && (await global.IOUtils.exists(fp))) {
@@ -876,11 +921,17 @@
                 bundle.doc = sanitizeDocForCloud(prevBundle.doc) || prevBundle.doc;
               }
             }
-            if (bundleSignature(prevBundle) === bundleSignature(bundle)) {
+            const mergedSig = bundleSignature(bundle);
+            const prevSig = bundleSignature(prevBundle);
+            if (prevSig === mergedSig) {
+              if (prevStat) _cacheStatMemo.set(fp, { size: prevStat.size, mtime: prevStat.mtime, sig: mergedSig, itemKey });
               return existing;
             }
           }
+          const finalSig = bundleSignature(bundle);
           await global.IOUtils.writeUTF8(fp, JSON.stringify(bundle));
+          const afterStat = await statFileSafe(fp);
+          if (afterStat) _cacheStatMemo.set(fp, { size: afterStat.size, mtime: afterStat.mtime, sig: finalSig, itemKey });
           markAttachmentForUpload(existing);
           if (typeof existing.addTag === "function") {
             existing.addTag("Agent-Zotero");
@@ -902,6 +953,9 @@
       const att = await saveChildAttachment(parentItem, CACHE_JSON_FILENAME, jsonText, "application/json");
       if (att) {
         try {
+          if (typeof att.setField === "function") {
+            att.setField("title", CACHE_ATTACHMENT_DISPLAY_TITLE);
+          }
           markAttachmentForUpload(att);
           if (typeof att.addTag === "function") {
             att.addTag("Agent-Zotero");
@@ -909,6 +963,11 @@
           }
           if (typeof att.saveTx === "function") {
             await att.saveTx();
+          }
+          const newFp = typeof att.getFilePathAsync === "function" ? await att.getFilePathAsync() : "";
+          const newStat = newFp ? await statFileSafe(newFp) : null;
+          if (newFp && newStat) {
+            _cacheStatMemo.set(newFp, { size: newStat.size, mtime: newStat.mtime, sig: bundleSignature(bundle), itemKey });
           }
         } catch (e) {}
         if (onChanged) {
@@ -980,10 +1039,33 @@
       }
       if (!fp) return null;
       if (global.IOUtils?.exists && !(await global.IOUtils.exists(fp))) return null;
+      // Fast-path: when local doc already exists and file stat matches last pulled/pushed state, skip full JSON parse!
+      const curStat = await statFileSafe(fp);
+      const memo = _cacheStatMemo.get(fp);
+      if (
+        translationsOnly &&
+        !upgradeIfBetter &&
+        localDoc &&
+        curStat &&
+        memo &&
+        memo.itemKey === itemKey &&
+        memo.size === curStat.size &&
+        memo.mtime === curStat.mtime
+      ) {
+        return { doc: localDoc, docUpgraded: false, translations: {}, glossary: [], updatedAt: 0, restoredFiles: [], skippedUnchanged: true };
+      }
       const raw = await global.IOUtils.readUTF8(fp);
       const bundle = JSON.parse(raw);
       if (!bundle || !bundle.doc || !Array.isArray(bundle.doc.blocks) || !bundle.doc.blocks.length) {
         return null;
+      }
+      if (curStat) {
+        _cacheStatMemo.set(fp, {
+          size: curStat.size,
+          mtime: curStat.mtime,
+          sig: memo && memo.size === curStat.size && memo.mtime === curStat.mtime ? memo.sig : bundleSignature(bundle),
+          itemKey,
+        });
       }
 
       const restoredFiles = [];
@@ -1053,7 +1135,9 @@
     FULLTEXT_NOTE_TAG,
     CACHE_JSON_FILENAME,
     CACHE_JSON_TAG,
+    CACHE_ATTACHMENT_DISPLAY_TITLE,
     CACHE_SCHEMA_VERSION,
+    isCacheJSONAttachment,
     safeFilename,
     buildBilingualMarkdown,
     buildBilingualHTML,
