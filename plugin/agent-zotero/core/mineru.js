@@ -515,9 +515,54 @@
     const t = String(raw || "").replace(/^>\s*/, "").trim();
     if (!t) return false;
     if (isCircledFootnoteLine(t)) return true;
+    const sup =
+      t.match(/^\$\^\s*\{?\s*(\d{1,3}|[①-⑳]|\\?[*＊∗†‡])\s*\}?\s*\$\s*([\s\S]+)$/) ||
+      t.match(/^<sup[^>]*>\s*(\d{1,3}|[①-⑳]|\\?[*＊∗\uf02a†‡])\s*<\/sup>\s*([\s\S]+)$/i);
+    if (sup) {
+      const tok = sup[1];
+      const rest = sup[2].trim();
+      const startsWithNonYearDigit = /^\d/.test(rest) && !/^(?:18|19|20)\d{2}(?:\D|$)/.test(rest);
+      if (rest && !/^[=<>+\-×÷]/.test(rest) && !startsWithNonYearDigit) {
+        if (!/^\d+$/.test(tok)) return true;
+        const n = parseInt(tok, 10);
+        if (n >= 1 && n <= 250) return true;
+      }
+    }
     if (/^(?:\\?\*|∗|†|‡)\s*[A-Z\u3400-\u9fff]/.test(t)) return true;
-    const nm = t.match(/^(\d{1,3})\s+[A-Z]/);
-    return Boolean(nm && parseInt(nm[1], 10) >= 1 && parseInt(nm[1], 10) <= 250);
+    const nm = t.match(/^(?:\[(\d{1,3})\]|(\d{1,3})(?:\)|\.)?)\s+(?=[A-Za-z\u3400-\u9fff'“"(\[]|https?:\/\/|www\.)([\s\S]+)$/i);
+    if (nm) {
+      const n = parseInt(nm[1] || nm[2], 10);
+      const rest = nm[3].trim();
+      if (n >= 1 && n <= 250 && !/^(?:年|月|日|%|％|—|-)/.test(rest)) return true;
+    }
+    return false;
+  }
+
+  function isChinesePaperMetaLine(raw) {
+    const t = String(raw || "").replace(/<[^>]+>/g, "").trim();
+    if (!t) return false;
+    return /^(?:收稿日期|修回日期|网络首发(?:日期|时间)?|基金项目|作者简介|通信作者|通讯作者|中图分类号|文献标识码)\s*[:：]/.test(t);
+  }
+
+  function isPureFormulaFragment(raw) {
+    const t = String(raw || "").trim();
+    if (!t || t.length > 15) return false;
+    if (isCircledFootnoteLine(t) || isExplicitSuperscriptFootnoteLine(t)) return false;
+    if (/^(?:\[\d|\d{1,3}[.、．\s]|[*∗†‡]|注[:：]?)/.test(t)) return false;
+    if (/^\$[^$]+\$$/.test(t)) return true;
+    if (/^[A-Za-zα-ωΑ-Ω][,.;:]?$/.test(t)) return true;
+    if (/^\d+\/\d+\)?$/.test(t)) return true;
+    return false;
+  }
+
+  function isStarTableOrSigNote(raw) {
+    const t = String(raw || "").trim();
+    if (!t || !/^(?:\*{1,3}|[†‡])\s*\S/.test(t)) return false;
+    if (/^\*\s*correspond(?:ing|ence)\b/i.test(t)) return false;
+    return (
+      /^(?:\*{1,3}|[†‡])\s*(?:Statistically\s+significant|Not\s+formally\s+considered|Refers\s+to\b|Significance|Source:|Note:|数据来源|资料来源|注[:：])/i.test(t) ||
+      /^\*{2,3}\s*[A-Za-z\u3400-\u9fff].*(?:significant|level|p\s*[<≤=]|1%|5%|10%|显著)/i.test(t)
+    );
   }
 
   function isBioOrMetaLine(raw) {
@@ -1660,8 +1705,8 @@
         // Reclassify Endnotes / Notes section entries out of reference into footnote (M8CQT45A, E6Z9I8F2, QHAVHL4P, Y7VX9VDR, UXQZE3M4, YBAR894C, ZZRD7AQ9, HWJS4TXN, L8KH2KX3, 7K7E2N8L)
         const blockInNotes = inNotesSec || (b.section && isNotesHeading(b.section));
         if (blockInNotes) {
-          if (isBioOrMetaLine(rawTxt) || /^\(作者[\u3400-\u9fff]/.test(rawTxt)) {
-            if (b.type === "reference") fixedRefTypes++;
+          if (isBioOrMetaLine(rawTxt) || isChinesePaperMetaLine(rawTxt) || /^\(作者[\u3400-\u9fff]/.test(rawTxt)) {
+            if (b.type === "reference" || b.type === "footnote") fixedRefTypes++;
             expanded.push(Object.assign({}, b, { type: "paragraph", text: rawTxt, md: rawMd }));
             continue;
           }
@@ -1669,7 +1714,8 @@
             b.type === "reference" ||
             b.type === "footnote" ||
             isCircledFootnoteLine(rawTxt, { inNotesSection: true, inFootnoteRun: true }) ||
-            /^(?:\[\d{1,3}\](?:\[\d{1,3}\])*|\d{1,3}[.、．])\s*\S/.test(rawTxt);
+            /^(?:\[\d{1,3}\](?:\[\d{1,3}\])*|\d{1,3}[.、．])\s*\S/.test(rawTxt) ||
+            /^\d{1,3}\s+[A-Z]/.test(rawTxt);
           if (isNoteEntry && b.type !== "footnote") {
             fixedRefTypes++;
             inCircledFnRun = true;
@@ -1766,7 +1812,7 @@
           }
           if (inRefSec) refCountInSec++;
         }
-        if (!inRefSec && b.type === "paragraph" && isExplicitSuperscriptFootnoteLine(rawTxt)) {
+        if (!inRefSec && b.type === "paragraph" && (isExplicitSuperscriptFootnoteLine(rawTxt) || isStarTableOrSigNote(rawTxt))) {
           fixedRefTypes++;
           expanded.push(Object.assign({}, b, { type: "footnote", section: blockSec, text: rawTxt, md: rawMd }));
           continue;
@@ -1858,6 +1904,11 @@
             refCountInSec++;
             continue;
           }
+        }
+        if (b.type === "footnote" && (isChinesePaperMetaLine(rawTxt) || isPureFormulaFragment(rawTxt))) {
+          fixedRefTypes++;
+          expanded.push(Object.assign({}, b, { type: "paragraph", section: blockSec, text: rawTxt, md: rawMd }));
+          continue;
         }
         if (b.type === "footnote" && !inRefSec) {
           const fnParts = splitGluedFootnotes(rawTxt);

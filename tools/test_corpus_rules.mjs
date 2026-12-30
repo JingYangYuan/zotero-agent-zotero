@@ -1060,4 +1060,55 @@ test("Footnote classification, glued splitting, salvage, and false-positive guar
   assert.equal(fnMap.byId.has("aff"), false, "Unicode superscript author email must NOT be promoted to footnote");
 });
 
+test("Round 2: R022 standalone LaTeX sup, metadata/formula footnote demotion, Notes N-lead & star table notes", () => {
+  // 1. R022 standalone LaTeX superscripts vs math formulas
+  assert.equal(Rules.applyTextRules("见下文$^{2}$与$^{[3][4]}$及$^{1,2,3}$和$^{\\dagger}$。"), "见下文<sup>2</sup>与<sup>[3][4]</sup>及<sup>1,2,3</sup>和<sup>†</sup>。");
+  assert.equal(Rules.applyTextRules("In the 20 $^{th}$ and 21 $^{st}$ century."), "In the 20<sup>th</sup> and 21<sup>st</sup> century.");
+  assert.equal(Rules.applyTextRules("带圈$^{①}$先由R004简化。"), "带圈①先由R004简化。");
+  // Negative math guards
+  assert.equal(Rules.applyTextRules("Model fit $R^{2}$ and $k^{\\prime}s$ and $\\omega^{within} = \\omega$."), "Model fit $R^{2}$ and $k^{\\prime}s$ and $\\omega^{within} = \\omega$.");
+  assert.equal(Rules.applyTextRules("Display $$x^{2} + ^{3}$$ stays intact."), "Display $$x^{2} + ^{3}$$ stays intact.");
+  assert.equal(Rules.applyTextRules("Table note $^a$ and transpose $A^{T}$ stay intact."), "Table note $^a$ and transpose $A^{T}$ stay intact.");
+  assert.equal(Rules.applyTextRules("Out of range $^{999}$ stays intact."), "Out of range $^{999}$ stays intact.");
+
+  // 2. cleanParsedDoc: metadata & formula fragment demotion, Notes numbered notes, star table/sig notes
+  const r2 = MinerU.cleanParsedDoc({
+    blocks: [
+      { id: "m1", page: 1, type: "footnote", text: "收稿日期: 2022-05-01", md: "收稿日期: 2022-05-01" },
+      { id: "m2", page: 1, type: "footnote", text: "基金项目：国家社科基金重大项目", md: "基金项目：国家社科基金重大项目" },
+      { id: "m3", page: 1, type: "footnote", text: "作者简介：张三，教授。", md: "作者简介：张三，教授。" },
+      { id: "m4", page: 1, type: "footnote", text: "Corresponding author: Ashley Baber.", md: "Corresponding author: Ashley Baber." },
+      { id: "eq1", page: 2, type: "footnote", text: "$k^{\\prime}s$", md: "$k^{\\prime}s$" },
+      { id: "eq2", page: 2, type: "footnote", text: "γ", md: "γ" },
+      { id: "eq3", page: 2, type: "footnote", text: "1/2)", md: "1/2)" },
+      { id: "eq4", page: 2, type: "footnote", text: "t,", md: "t," },
+      { id: "st1", page: 3, type: "paragraph", text: "***Statistically significant at the 1 percent level.", md: "***Statistically significant at the 1 percent level." },
+      { id: "st2", page: 3, type: "paragraph", text: "* Not formally considered a ‘minimum wage’.", md: "* Not formally considered a ‘minimum wage’." },
+      { id: "st3", page: 3, type: "paragraph", text: "* Refers to active workers based on completed projects.", md: "* Refers to active workers based on completed projects." },
+      { id: "st_neg1", page: 3, type: "paragraph", text: "*Correspondence: foo@bar.edu", md: "*Correspondence: foo@bar.edu" },
+      { id: "st_neg2", page: 3, type: "paragraph", text: "* Regular item in prose", md: "* Regular item in prose" },
+      { id: "hn", page: 4, type: "heading", level: 2, text: "Notes", md: "## Notes" },
+      { id: "n1", page: 4, type: "paragraph", text: "1 See http://example.com for survey details.", md: "1 See http://example.com for survey details." },
+      { id: "n_neg", page: 4, type: "paragraph", text: "I would like to thank Yu Xie for helpful comments.", md: "I would like to thank Yu Xie for helpful comments." },
+    ],
+  }, { reindex: false });
+
+  const byId = (id) => r2.blocks.find((b) => b.id === id);
+  assert.equal(byId("m1")?.type, "paragraph");
+  assert.equal(byId("m2")?.type, "paragraph");
+  assert.equal(byId("m3")?.type, "paragraph");
+  assert.equal(byId("m4")?.type, "footnote", "Corresponding author must remain footnote");
+  assert.equal(byId("eq1")?.type, "paragraph");
+  assert.equal(byId("eq2")?.type, "paragraph");
+  assert.equal(byId("eq3")?.type, "paragraph");
+  assert.equal(byId("eq4")?.type, "paragraph");
+  assert.equal(byId("st1")?.type, "footnote");
+  assert.equal(byId("st2")?.type, "footnote");
+  assert.equal(byId("st3")?.type, "footnote");
+  assert.equal(byId("st_neg1")?.type, "paragraph", "*Correspondence must stay paragraph");
+  assert.equal(byId("st_neg2")?.type, "paragraph", "regular bullet must stay paragraph");
+  assert.equal(byId("n1")?.type, "footnote", "Notes numbered note '1 See ...' must promote to footnote");
+  assert.equal(byId("n_neg")?.type, "paragraph", "acknowledgement inside Notes must stay paragraph");
+});
+
 console.log(`\nALL ${passed} corpus & typography regression tests passed!`);

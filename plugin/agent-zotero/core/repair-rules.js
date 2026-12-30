@@ -525,6 +525,43 @@
         return s;
       },
     },
+    {
+      id: "R022_normalize_standalone_latex_sup",
+      addedIn: "0.99.2",
+      category: "markup",
+      title: "将非数学语境的独立 LaTeX 上标（$^{1}$/$^{[1][2]}$/$^{†}$/20 $^{th}$）归一化为 <sup>...</sup>（严格避开 $$...$$ 与含基底公式）",
+      apply(s) {
+        if (!s.includes("$") || !s.includes("^")) return s;
+        const parts = s.split(/(\$\$[\s\S]*?\$\$|```[\s\S]*?```)/g);
+        for (let i = 0; i < parts.length; i += 2) {
+          let seg = parts[i];
+          if (!seg.includes("$") || !seg.includes("^")) continue;
+          // Ordinals immediately after digits: "20 $^{th}$" -> "20<sup>th</sup>"
+          seg = seg.replace(
+            /(\d)[ \t]*(?<!\$)\$\s*\^\s*\{?\s*(st|nd|rd|th)\s*\}?\s*\$(?!\$)/gi,
+            "$1<sup>$2</sup>",
+          );
+          // Standalone footnote / bracketed-citation / dagger superscripts (no base token inside $...$)
+          seg = seg.replace(
+            /(?<!\$)\$\s*\^\s*\{?\s*(\d{1,3}(?:\s*[,，\-–—]\s*\d{1,3})*|(?:\[\d{1,3}\])+|\\?(?:dagger|ddagger|ast)|[*∗†‡])\s*\}?\s*\$(?!\$)/gi,
+            (match, tok) => {
+              const raw = String(tok || "").trim();
+              if (/^\d{1,3}$/.test(raw)) {
+                const n = parseInt(raw, 10);
+                if (n < 1 || n > 250) return match;
+                return `<sup>${raw}</sup>`;
+              }
+              if (/^\\?dagger$/i.test(raw)) return "<sup>†</sup>";
+              if (/^\\?ddagger$/i.test(raw)) return "<sup>‡</sup>";
+              if (/^\\?ast$/i.test(raw) || raw === "*" || raw === "∗") return "<sup>*</sup>";
+              return `<sup>${raw}</sup>`;
+            },
+          );
+          parts[i] = seg;
+        }
+        return parts.join("");
+      },
+    },
   ];
 
   const CORRUPTION_DETECTORS = [

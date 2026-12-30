@@ -238,6 +238,8 @@ def should_merge_with_prev(prev: Dict[str, Any], cur: Dict[str, Any], body_font:
         return False
     if LIST_RE.match(ct):
         return False
+    if cur.get("is_footnote_like"):
+        return False
     # Strong sentence terminators usually end a paragraph
     if pt.endswith((".", "!", "?", "。", "！", "？", "”", "’", '"', ")")):
         if cur["page"] == prev["page"]:
@@ -255,6 +257,29 @@ def should_merge_with_prev(prev: Dict[str, Any], cur: Dict[str, Any], body_font:
         if cur["page"] == prev["page"] + 1 and (ct[0].islower() or pt.endswith(("-", ",", "，", "、", ";", "；"))):
             return True
     return False
+
+
+FOOTNOTE_LEAD_RE = re.compile(
+    r"^(?:[①-⑳]\s*\S|[*∗†‡]\s*[A-Za-z\u3400-\u9fff]|\[\d{1,3}\]\s+\S|\d{1,3}(?:\.)?\s+(?:https?://|www\.|See\b|For\s+more\b|Ibid\.?|参见|详见|转引自|数据来源|资料来源|[A-Z][A-Za-z]+,?\s))"
+)
+
+
+def is_footnote_block(text: str, bbox: Tuple[float, float, float, float], page_h: float, avg_font: float, body_font: float) -> bool:
+    t = text.strip()
+    if not t or len(t) < 6 or page_h <= 0:
+        return False
+    # Skip headers and normal body zone
+    if bbox[1] < page_h * 0.65:
+        return False
+    # Footnotes are typically smaller than body font (allow slight tolerance)
+    if avg_font > body_font * 0.94:
+        return False
+    if not FOOTNOTE_LEAD_RE.match(t):
+        return False
+    # Avoid questionnaire option lists like "① 是 ② 否"
+    if re.match(r"^[①-⑳]\s*[^。\n；！？.!?]{1,20}\s+[②-⑳]", t):
+        return False
+    return True
 
 
 def extract_pdf(
@@ -478,6 +503,7 @@ def extract_pdf(
                     }
                 )
             else:
+                fn_like = is_footnote_block(it["text"], it["bbox"], ph, it["avg_font"], body_font)
                 level = classify_heading(
                     it["text"],
                     it["max_font"],
@@ -499,6 +525,19 @@ def extract_pdf(
                             "x0": it["bbox"][0],
                             "y0": it["bbox"][1],
                             "y1": it["bbox"][3],
+                        }
+                    )
+                elif fn_like:
+                    raw_blocks.append(
+                        {
+                            "type": "footnote",
+                            "page": pnum,
+                            "text": it["text"],
+                            "md": it["text"],
+                            "x0": it["bbox"][0],
+                            "y0": it["bbox"][1],
+                            "y1": it["bbox"][3],
+                            "is_footnote_like": True,
                         }
                     )
                 elif LIST_RE.match(it["text"]):
