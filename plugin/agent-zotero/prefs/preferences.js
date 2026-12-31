@@ -412,7 +412,9 @@
   function shortBindingText(info) {
     if (!info) return "";
     const rawModel = String(info.boundModel || "").trim();
-    const shortModel = rawModel ? rawModel.split("/").pop().replace(/^[^:]+::/, "") : "";
+    const shortModel = rawModel
+      ? rawModel.split("/").pop().replace(/^[^:]+::/, "").replace(/^[^~]+~/, "")
+      : "";
     const think = String(info.boundThinking || "").trim();
     if (!shortModel && !think) return "";
     if (hasEmbeddedThinkingSuffix(shortModel, think)) return shortModel;
@@ -573,7 +575,7 @@
         bindInfo.source ? `来源：${bindInfo.source}` : "",
       ].filter(Boolean).join(" | ");
       row.appendChild(
-        el(HTML, "span", { class: "az-mono", style: "margin-left:6px;opacity:.85;min-width:0;flex-shrink:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px", title: tip }, bindText),
+        el(HTML, "span", { class: "az-mono", style: "margin-left:6px;opacity:.85;min-width:0;flex-shrink:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:300px", title: tip }, bindText),
       );
     }
     row.appendChild(el(XUL, "spacer", { flex: "1" }));

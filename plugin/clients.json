@@ -243,6 +243,7 @@
       "detectPaths": [
         "~/.dsh",
         "~/.dsh/config.yaml",
+        "%LOCALAPPDATA%/Programs/DeepSeek Harness",
         "/Applications/DeepSeek Harness.app"
       ],
       "skillDir": "",

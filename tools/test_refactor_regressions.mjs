@@ -449,6 +449,8 @@ await test("cleanupCliSessions removes matching zcode/dsh/magpie records and pro
     // dsh
     const dMatch = mkFile(".dsh/storages/session_projcache/sessions/dsh-target-uuid.json");
     const dKeep = mkFile(".dsh/storages/session_projcache/sessions/dsh-keep-uuid.json");
+    const dRawMatch = mkFile(".dsh/sessions/--tmp-agent-zotero-cache-_tmp--/dsh-target-uuid/session.v4.jsonl.zstd");
+    const dRawUser = mkFile(".dsh/sessions/--C-paper--/dsh-target-uuid/session.v4.jsonl.zstd");
 
     // magpie gateway-conversations + usage.jsonl
     const mMatch = mkFile(
@@ -504,6 +506,8 @@ await test("cleanupCliSessions removes matching zcode/dsh/magpie records and pro
     assert.equal(fs.existsSync(zKeep), true);
     assert.equal(fs.existsSync(dMatch), false);
     assert.equal(fs.existsSync(dKeep), true);
+    assert.equal(fs.existsSync(path.dirname(dRawMatch)), false);
+    assert.equal(fs.existsSync(dRawUser), true, "user DSH workspace session must never be touched");
     assert.equal(fs.existsSync(path.dirname(mMatch)), false);
     assert.equal(fs.existsSync(mKeep), true);
     assert.equal(fs.existsSync(usageFile), true, "usage.jsonl must never be touched");

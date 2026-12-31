@@ -134,6 +134,7 @@
       }
       if (localAppData) {
         add(`${localAppData}\\agy\\bin`);
+        add(`${localAppData}\\hermes\\bin`);
         add(`${localAppData}\\pnpm\\bin`);
         add(`${localAppData}\\pnpm`);
         add(`${localAppData}\\Programs\\DeepSeek Harness\\resources\\runtime\\cli\\bin`);
@@ -141,6 +142,7 @@
         add(`${localAppData}\\Programs\\cursor\\resources\\app\\bin`);
         add(`${localAppData}\\Programs\\magpie`);
         add(`${localAppData}\\Programs\\orca\\resources\\bin`);
+        add(`${localAppData}\\Microsoft\\WinGet\\Links`);
         add(`${localAppData}\\Microsoft\\WindowsApps`);
         add(`${localAppData}\\Volta\\bin`);
       }
@@ -384,6 +386,26 @@
       }
     }
 
+    // On Windows, winget installs Kimi Code CLI under %LOCALAPPDATA%\Microsoft\WinGet\Packages\MoonshotAI.KimiCodeCLI_*
+    // without always placing a symlink in WinGet\Links.
+    if (win && /^kimi(?:\.exe)?$/i.test(raw)) {
+      const localAppData = getEnvVar("LOCALAPPDATA") || (getHomeDir() ? `${getHomeDir()}\\AppData\\Local` : "");
+      if (localAppData && global.IOUtils?.getChildren) {
+        try {
+          const pkgsDir = joinFsPath(localAppData, "Microsoft\\WinGet\\Packages");
+          if (await global.IOUtils.exists(pkgsDir)) {
+            const kids = await global.IOUtils.getChildren(pkgsDir);
+            for (const kid of kids || []) {
+              const name = String(kid || "").split(/[\\/]/).pop();
+              if (!/^MoonshotAI\.KimiCodeCLI/i.test(name)) continue;
+              const exe = joinFsPath(kid, "kimi.exe");
+              if (await global.IOUtils.exists(exe)) return exe;
+            }
+          }
+        } catch (e) {}
+      }
+    }
+
     // Prefer ZCode Desktop's bundled agent CLI (`zcode.cjs`) over `~/.local/bin/zcode`,
     // which is a web-server wrapper (`zcode --web`) rather than the headless agent CLI.
     if (/^zcode(?:\.exe)?$/i.test(raw)) {
@@ -445,6 +467,23 @@
     return null;
   }
 
+  function resolveRelativeWinPath(baseDir, rel) {
+    const combined = normalizeWinPath(`${baseDir}\\${rel}`);
+    const parts = combined.split("\\");
+    const out = [];
+    for (let i = 0; i < parts.length; i++) {
+      const seg = parts[i];
+      if (!seg && i > 0) continue;
+      if (seg === ".") continue;
+      if (seg === "..") {
+        if (out.length > 1) out.pop();
+        continue;
+      }
+      out.push(seg);
+    }
+    return out.join("\\");
+  }
+
   async function prepareLaunchSpec(commandPath, args = []) {
     const rawCmd = String(commandPath || "").trim();
     const rawArgs = Array.isArray(args) ? args.map(String) : [];
@@ -453,8 +492,33 @@
     }
     // Launch `.cjs` / `.mjs` / `.js` entrypoints (e.g. ZCode Desktop's `zcode.cjs`) via node.
     if (/\.(?:c|m)?js$/i.test(rawCmd)) {
+      const normEntry = isWindows() ? normalizeWinPath(rawCmd) : rawCmd;
       const nodeBin = (await resolveExecutable("node")) || (isWindows() ? "node.exe" : "node");
-      return { command: nodeBin, args: [isWindows() ? normalizeWinPath(rawCmd) : rawCmd, ...rawArgs] };
+      const spec = { command: nodeBin, args: [normEntry, ...rawArgs] };
+      // ZCode Desktop's bundled `resources/glm/zcode.cjs` locates `zcode-builtin.json` in `glm/provider/`
+      // by default, whereas the installer places it under `resources/config/provider/zcode-builtin.json`.
+      if (/[\\/]zcode\.cjs$/i.test(normEntry) && global.IOUtils?.exists) {
+        try {
+          const entryDir = normEntry.replace(/[\\/][^\\/]+$/, "");
+          const sep = isWindows() ? "\\" : "/";
+          const altCandidates = isWindows()
+            ? [resolveRelativeWinPath(entryDir, "..\\config\\provider\\zcode-builtin.json")]
+            : [entryDir.replace(/\/[^/]+$/, "") + "/config/provider/zcode-builtin.json"];
+          const localCfg = `${entryDir}${sep}provider${sep}zcode-builtin.json`;
+          if (!(await global.IOUtils.exists(localCfg))) {
+            for (const cand of altCandidates) {
+              if (await global.IOUtils.exists(cand)) {
+                spec.envOverride = {
+                  ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: cand,
+                  ZCODE_BUILTIN_PROVIDER_BUNDLED_CONFIG_FILE: cand,
+                };
+                break;
+              }
+            }
+          }
+        } catch (e) {}
+      }
+      return spec;
     }
     if (!isWindows()) {
       return { command: rawCmd, args: rawArgs };
@@ -469,6 +533,21 @@
       if (global.IOUtils?.readUTF8 && global.IOUtils?.exists) {
         const dir = cmd.replace(/\\[^\\]+$/, "");
         const text = await global.IOUtils.readUTF8(cmd);
+        // Pattern 0: Electron-as-Node shim (e.g. DeepSeek Harness `dsh.cmd`)
+        // Avoids cmd.exe /d /s /c quote-stripping failures on paths with spaces.
+        const electronMatch = text.match(/ELECTRON_RUN_AS_NODE=1[\s\S]*?"%~?dp0\\?([^"]+?\.exe)"\s+(--expose-internals\s+)?"%~?dp0\\?([^"]+?\.(?:[cm]?js))"\s+%\*/i);
+        if (electronMatch) {
+          const targetExe = resolveRelativeWinPath(dir, electronMatch[1]);
+          const targetJs = resolveRelativeWinPath(dir, electronMatch[3]);
+          if ((await global.IOUtils.exists(targetExe)) && (/\.asar[\\/]/i.test(targetJs) || (await global.IOUtils.exists(targetJs)))) {
+            const extraFlag = electronMatch[2] ? ["--expose-internals"] : [];
+            return {
+              command: targetExe,
+              args: [...extraFlag, targetJs, ...rawArgs],
+              envOverride: { ELECTRON_RUN_AS_NODE: "1" },
+            };
+          }
+        }
         // Pattern 1: "%dp0%\node_modules\...\bin\tool.exe" %*
         const exeMatch = text.match(/"%dp0%[\\/]([^"]+?\.exe)"\s+%\*/i);
         if (exeMatch) {
@@ -481,6 +560,30 @@
         const jsMatch = text.match(/"%_prog%"\s+"%dp0%[\\/]([^"]+?\.(?:[cm]?js))"\s+%\*/i);
         if (jsMatch) {
           const targetJs = joinFsPath(dir, jsMatch[1]);
+          if (await global.IOUtils.exists(targetJs)) {
+            const localNode = joinFsPath(dir, "node.exe");
+            const nodeBin = (await global.IOUtils.exists(localNode))
+              ? localNode
+              : (await resolveExecutable("node")) || "node.exe";
+            return { command: nodeBin, args: [targetJs, ...rawArgs] };
+          }
+        }
+        // Pattern 3: "%node%" "%~dp0script.js" %* (e.g. Pi launcher shims)
+        const dp0JsMatch = text.match(/"%(?:node|_prog)%"\s+"%~?dp0\\?([^"]+?\.(?:[cm]?js))"\s+%\*/i);
+        if (dp0JsMatch) {
+          const targetJs = joinFsPath(dir, dp0JsMatch[1]);
+          if (await global.IOUtils.exists(targetJs)) {
+            const localNode = joinFsPath(dir, "node.exe");
+            const nodeBin = (await global.IOUtils.exists(localNode))
+              ? localNode
+              : (await resolveExecutable("node")) || "node.exe";
+            return { command: nodeBin, args: [targetJs, ...rawArgs] };
+          }
+        }
+        // Pattern 4: node "C:\abs\path\script.mjs" %* (e.g. standalone npm wrappers)
+        const absNodeJsMatch = text.match(/(?:^|\r?\n)\s*(?:"node"|node)\s+"([A-Za-z]:\\[^"]+?\.(?:[cm]?js))"\s+%\*/i);
+        if (absNodeJsMatch) {
+          const targetJs = normalizeWinPath(absNodeJsMatch[1]);
           if (await global.IOUtils.exists(targetJs)) {
             const localNode = joinFsPath(dir, "node.exe");
             const nodeBin = (await global.IOUtils.exists(localNode))
@@ -647,6 +750,7 @@
     hermes: ["", "off", "minimal", "low", "medium", "high", "xhigh", "max"],
     minimax: ["", "low", "medium", "high", "xhigh", "max"],
     zcode: ["", "off", "low", "medium", "high", "xhigh", "max"],
+    kimi: ["", "off", "low", "medium", "high", "xhigh", "max"],
   };
 
   function getThinkingOptions(backend, modelId = "", modelEfforts = null) {
@@ -961,7 +1065,12 @@
       if (configuredModel) push(configuredModel, configuredModel);
 
       const candidateFiles = [];
-      if (catalogPath) candidateFiles.push(isWindows() ? normalizeWinPath(catalogPath) : catalogPath);
+      let resolvedCatalogPath = "";
+      if (catalogPath) {
+        const normCat = isWindows() ? normalizeWinPath(catalogPath) : catalogPath;
+        resolvedCatalogPath = isAbsolutePath(normCat) ? normCat : joinFsPath(cfgDir, normCat);
+        candidateFiles.push(resolvedCatalogPath);
+      }
       try {
         const catalogsDir = joinFsPath(cfgDir, "model-catalogs");
         if (global.IOUtils.getChildren && (await global.IOUtils.exists(catalogsDir))) {
@@ -996,7 +1105,7 @@
           added++;
         }
         // Prefer explicit catalog file when it yields visible entries
-        if (added > 0 && fp === catalogPath) break;
+        if (added > 0 && resolvedCatalogPath && fp === resolvedCatalogPath) break;
       }
     } catch (e) {}
     return { items, boundModel, boundThinking, modelEfforts, source };
@@ -1039,16 +1148,35 @@
       }
 
       const enabledByProviderId = new Map();
+      const personalModelsByProvider = new Map();
+      const modelRulesByKey = new Map();
 
-      // 1. Read defaultModelSelection & providerConfigRules from v2/provider_config.json
+      // 1. Read defaultModelSelection, providerConfigRules & modelConfigRules from v2/provider_config.json
       const pcfg = await readJsonFile(joinFsPath(v2Dir, "provider_config.json"), false);
       if (pcfg && typeof pcfg === "object") {
         const rules = pcfg?.config?.providerConfigRules?.providerRules;
         if (Array.isArray(rules)) {
           for (const rule of rules) {
-            if (rule && typeof rule === "object" && rule.providerId && typeof rule.enabled === "boolean") {
-              enabledByProviderId.set(String(rule.providerId).trim(), rule.enabled);
+            if (!rule || typeof rule !== "object" || !rule.providerId) continue;
+            const pid = String(rule.providerId).trim();
+            if (typeof rule.enabled === "boolean") {
+              enabledByProviderId.set(pid, rule.enabled);
             }
+            const pModels = rule?.config?.personalModelIds;
+            if (Array.isArray(pModels) && pModels.length) {
+              personalModelsByProvider.set(
+                pid,
+                pModels.map((m) => String(m || "").trim()).filter(Boolean),
+              );
+            }
+          }
+        }
+        const mRules = pcfg?.config?.modelConfigRules?.providerModelRules;
+        if (Array.isArray(mRules)) {
+          for (const mr of mRules) {
+            if (!mr || typeof mr !== "object" || !mr.providerId || !mr.modelId) continue;
+            const key = `${String(mr.providerId).trim()}::${String(mr.modelId).trim()}`;
+            modelRulesByKey.set(key, mr.config && typeof mr.config === "object" ? mr.config : {});
           }
         }
         const sel = pcfg?.config?.defaultModelSelection || pcfg?.defaultModelSelection;
@@ -1071,7 +1199,7 @@
         }
       }
 
-      // 2. Read enabled providers, models, and reasoning.levels from v2/config.json
+      // 2. Read enabled providers, models, and reasoning.levels/variants from v2/config.json
       const cfg = await readJsonFile(joinFsPath(v2Dir, "config.json"), false);
       if (cfg && typeof cfg === "object") {
         if (!source) source = "~/.zcode/v2/config.json";
@@ -1090,16 +1218,40 @@
           const models = prov.models && typeof prov.models === "object" ? prov.models : {};
           for (const [modelId, meta] of Object.entries(models)) {
             if (!modelId || deleted.has(modelId)) continue;
+            const ruleCfg =
+              modelRulesByKey.get(`${provKey}::${modelId}`) ||
+              modelRulesByKey.get(`${bareKey}::${modelId}`) ||
+              null;
+            if (ruleCfg && ruleCfg.enabled === false) continue;
             const label = (meta && typeof meta === "object" && meta.name) ? String(meta.name).trim() : modelId;
             push(modelId, label);
             if (meta && typeof meta === "object" && meta.reasoning && typeof meta.reasoning === "object") {
-              if (Array.isArray(meta.reasoning.levels) && meta.reasoning.levels.length) {
-                recordModelEfforts(modelEfforts, modelId, meta.reasoning.levels);
-              }
-              if (modelId === boundModel && !boundThinking && meta.reasoning.defaultLevel) {
-                boundThinking = normalizeEffortLevel(meta.reasoning.defaultLevel);
+              const effList = Array.isArray(meta.reasoning.levels) && meta.reasoning.levels.length
+                ? meta.reasoning.levels
+                : Array.isArray(meta.reasoning.variants) && meta.reasoning.variants.length
+                  ? meta.reasoning.variants
+                  : null;
+              if (effList) recordModelEfforts(modelEfforts, modelId, effList);
+              const defLv = meta.reasoning.defaultLevel || meta.reasoning.defaultVariant || "";
+              if (modelId === boundModel && !boundThinking && defLv) {
+                boundThinking = normalizeEffortLevel(defLv);
               }
             }
+          }
+        }
+      }
+
+      // 2b. Include enabled personalModelIds declared in v2/provider_config.json
+      for (const [pid, modelIds] of personalModelsByProvider.entries()) {
+        if (enabledByProviderId.get(pid) === false) continue;
+        for (const modelId of modelIds) {
+          const ruleCfg = modelRulesByKey.get(`${pid}::${modelId}`) || null;
+          if (ruleCfg && ruleCfg.enabled === false) continue;
+          if (!source) source = "~/.zcode/v2/provider_config.json";
+          push(modelId, modelId);
+          const rlVals = ruleCfg?.optionSpecs?.reasoningLevel?.values;
+          if (Array.isArray(rlVals) && rlVals.length) {
+            recordModelEfforts(modelEfforts, modelId, rlVals);
           }
         }
       }
@@ -1129,6 +1281,34 @@
       }
 
       // Ensure boundModel label is populated from discovered metadata & keep it first
+      if (!boundModel && cfg && typeof cfg === "object" && cfg.provider && typeof cfg.provider === "object") {
+        // When ZCode has no explicit defaultModelSelection (e.g. Magpie only writes zcode.provider="magpie"),
+        // pick the sole model from that selected provider along with its default reasoning level.
+        const magpieEntry = await readMagpieAppliedBinding("zcode");
+        let targetProv = "";
+        try {
+          const fpApplied = joinFsPath(home, isWindows() ? ".config\\magpie\\applied.json" : ".config/magpie/applied.json");
+          const appliedData = await readJsonFile(fpApplied, false);
+          if (appliedData && appliedData.zcode && appliedData.zcode.fields && appliedData.zcode.fields.provider) {
+            targetProv = String(appliedData.zcode.fields.provider).trim();
+          }
+        } catch (e) {}
+        if (!targetProv && magpieEntry && magpieEntry.source) targetProv = "magpie";
+        const provObj = targetProv && cfg.provider[targetProv];
+        if (provObj && provObj.enabled !== false && !provObj.systemDisabledReason && provObj.models && typeof provObj.models === "object") {
+          const mIds = Object.keys(provObj.models).filter(Boolean);
+          if (mIds.length === 1) {
+            const soleId = mIds[0];
+            boundModel = soleId;
+            const meta = provObj.models[soleId];
+            if (!boundThinking && meta && meta.reasoning && typeof meta.reasoning === "object") {
+              const defLv = meta.reasoning.defaultLevel || meta.reasoning.defaultVariant || "";
+              if (defLv) boundThinking = normalizeEffortLevel(defLv);
+            }
+          }
+        }
+      }
+
       if (boundModel) {
         const hitIdx = items.findIndex((x) => x.id === boundModel);
         if (hitIdx > 0) {
@@ -1461,6 +1641,10 @@
         } else if (curModelId) {
           const nm = line.match(/^name\s*=\s*"([^"]+)"/);
           if (nm) named.push({ id: curModelId, label: nm[1].trim() });
+          const dm = line.match(/^(?:default_effort|reasoning_effort|effort|thinking)\s*=\s*"([^"]+)"/) || line.match(/^(?:default_effort|reasoning_effort|effort|thinking)\s*=\s*'([^']+)'/);
+          if (dm && curModelId === defaultModel && !boundThinking) {
+            boundThinking = normalizeEffortLevel(dm[1]);
+          }
           const rm = line.match(/^reasoning_efforts\s*=\s*\[([^\]]*)\]/);
           if (rm) {
             const arr = rm[1]
@@ -1474,6 +1658,36 @@
       boundModel = defaultModel;
       if (defaultModel) push(defaultModel, defaultModel);
       for (const n of named) push(n.id, n.label);
+      // Grok config.toml does not always persist a global reasoning_effort key;
+      // fall back to the most recent session's summary.json for the bound model.
+      if (!boundThinking && global.IOUtils?.getChildren && global.IOUtils?.stat) {
+        try {
+          const sRoot = joinFsPath(home, isWindows() ? ".grok\\sessions" : ".grok/sessions");
+          const candidates = [];
+          for (const wd of await listChildrenQuietly(sRoot)) {
+            if (String(wd).includes("agent-zotero-cache")) continue;
+            for (const sDir of await listChildrenQuietly(wd)) {
+              const sPath = joinFsPath(sDir, "summary.json");
+              try {
+                if (!(await global.IOUtils.exists(sPath))) continue;
+                const st = await global.IOUtils.stat(sPath);
+                candidates.push({ sPath, mtime: Number(st && st.lastModified) || 0 });
+              } catch (e) {}
+            }
+          }
+          candidates.sort((a, b) => b.mtime - a.mtime);
+          for (const cand of candidates.slice(0, 5)) {
+            const sum = await readJsonFile(cand.sPath, false);
+            if (!sum || typeof sum !== "object") continue;
+            const eff = normalizeEffortLevel(sum.reasoning_effort || sum.effort || "");
+            if (!eff) continue;
+            if (!boundModel || !sum.current_model_id || sum.current_model_id === boundModel) {
+              boundThinking = eff;
+              break;
+            }
+          }
+        } catch (e) {}
+      }
     } catch (e) {}
     return { items, boundModel, boundThinking, modelEfforts, source };
   }
@@ -1825,6 +2039,27 @@
         const thNorm = normalizeEffortLevel(tui.reasoningEffort || tui.effort || tui.variant || "");
         if (thNorm) boundThinking = thNorm;
       }
+      // Check ~/.local/state/opencode/model.json for per-model selected reasoning variant
+      if (!boundThinking && boundModel) {
+        const stateModel = await readJsonFile(
+          joinFsPath(home, isWindows() ? ".local\\state\\opencode\\model.json" : ".local/state/opencode/model.json"),
+          false,
+        );
+        if (stateModel && stateModel.variant && typeof stateModel.variant === "object") {
+          const candidates = [boundModel];
+          if (boundModel.includes("/")) {
+            candidates.push(boundModel.split("/").slice(1).join("/"));
+          }
+          for (const key of candidates) {
+            if (!Object.prototype.hasOwnProperty.call(stateModel.variant, key)) continue;
+            const norm = normalizeEffortLevel(stateModel.variant[key]);
+            if (norm) {
+              boundThinking = norm;
+              break;
+            }
+          }
+        }
+      }
     } catch (e) {}
     return { items, boundModel, boundThinking, modelEfforts, source };
   }
@@ -1840,11 +2075,28 @@
       if (!home || !global.IOUtils?.exists || !global.IOUtils?.readUTF8) {
         return { items, boundModel, boundThinking, modelEfforts, source };
       }
-      const fp = joinFsPath(home, isWindows() ? ".hermes\\config.yaml" : ".hermes/config.yaml");
-      if (!(await global.IOUtils.exists(fp))) {
+      const win = isWindows();
+      const hermesHomeEnv = getEnvVar("HERMES_HOME");
+      const localAppData = getEnvVar("LOCALAPPDATA") || (win ? joinFsPath(home, "AppData\\Local") : "");
+      const candidates = [];
+      if (hermesHomeEnv) {
+        candidates.push({ fp: joinFsPath(hermesHomeEnv, "config.yaml"), label: "$HERMES_HOME/config.yaml" });
+      }
+      candidates.push({ fp: joinFsPath(home, win ? ".hermes\\config.yaml" : ".hermes/config.yaml"), label: "~/.hermes/config.yaml" });
+      if (win && localAppData) {
+        candidates.push({ fp: joinFsPath(localAppData, "hermes\\config.yaml"), label: "%LOCALAPPDATA%/hermes/config.yaml" });
+      }
+      let fp = "";
+      for (const c of candidates) {
+        if (await global.IOUtils.exists(c.fp)) {
+          fp = c.fp;
+          source = c.label;
+          break;
+        }
+      }
+      if (!fp) {
         return { items, boundModel, boundThinking, modelEfforts, source };
       }
-      source = "~/.hermes/config.yaml";
       const text = await global.IOUtils.readUTF8(fp);
       let inModelSection = false;
       for (const raw of String(text || "").split(/\r?\n/)) {
@@ -2127,6 +2379,99 @@
     return { items, boundModel, boundThinking, modelEfforts, source };
   }
 
+  async function readKimiSettingsInfo() {
+    const items = [];
+    const seen = new Set();
+    const modelEfforts = {};
+    let boundModel = "";
+    let boundThinking = "";
+    let source = "";
+    const push = (id, label = "") => {
+      const clean = String(id || "").trim();
+      if (!clean) return;
+      const cleanLabel = String(label || clean).trim();
+      if (seen.has(clean)) {
+        const existing = items.find((x) => x.id === clean);
+        if (existing && (!existing.label || existing.label === clean) && cleanLabel !== clean) {
+          existing.label = cleanLabel;
+        }
+        return;
+      }
+      seen.add(clean);
+      items.push({ id: clean, label: cleanLabel });
+    };
+    try {
+      const home = getHomeDir();
+      if (!home || !global.IOUtils?.exists || !global.IOUtils?.readUTF8) {
+        return { items, boundModel, boundThinking, modelEfforts, source };
+      }
+      const win = isWindows();
+      const candidates = [
+        { fp: joinFsPath(home, win ? ".kimi-code\\config.toml" : ".kimi-code/config.toml"), label: "~/.kimi-code/config.toml" },
+        { fp: joinFsPath(home, win ? ".kimi\\config.toml" : ".kimi/config.toml"), label: "~/.kimi/config.toml" },
+      ];
+      let fp = "";
+      for (const c of candidates) {
+        if (await global.IOUtils.exists(c.fp)) {
+          fp = c.fp;
+          source = c.label;
+          break;
+        }
+      }
+      if (!fp) return { items, boundModel, boundThinking, modelEfforts, source };
+      const toml = await global.IOUtils.readUTF8(fp);
+      let section = "";
+      let curModelId = "";
+      const named = [];
+      const defaultEfforts = new Map();
+      for (const raw of String(toml || "").split(/\r?\n/)) {
+        const line = raw.trim();
+        if (!line || line.startsWith("#")) continue;
+        const secMatch = line.match(/^\[([^\]]+)\]$/);
+        if (secMatch) {
+          section = secMatch[1].trim();
+          const mSec = section.match(/^models\."([^"]+)"$/) || section.match(/^models\.([A-Za-z0-9_.:/-]+)$/);
+          curModelId = mSec ? mSec[1].trim() : "";
+          continue;
+        }
+        if (!section) {
+          const dm = line.match(/^default_model\s*=\s*"([^"]+)"/) || line.match(/^default_model\s*=\s*'([^']+)'/);
+          if (dm && !boundModel) boundModel = dm[1].trim();
+          const em = line.match(/^(?:default_effort|reasoning_effort|effort|thinking)\s*=\s*"([^"]+)"/) || line.match(/^(?:default_effort|reasoning_effort|effort|thinking)\s*=\s*'([^']+)'/);
+          if (em && !boundThinking) boundThinking = normalizeEffortLevel(em[1]);
+        } else if (curModelId) {
+          const nm = line.match(/^display_name\s*=\s*"([^"]+)"/) || line.match(/^display_name\s*=\s*'([^']+)'/);
+          if (nm) named.push({ id: curModelId, label: nm[1].trim() });
+          else {
+            const mName = line.match(/^model\s*=\s*"([^"]+)"/);
+            if (mName && !named.some((x) => x.id === curModelId)) named.push({ id: curModelId, label: mName[1].trim() });
+          }
+          const sm = line.match(/^support_efforts\s*=\s*\[([^\]]*)\]/);
+          if (sm) {
+            const arr = sm[1]
+              .split(",")
+              .map((x) => x.replace(/["'\s]/g, ""))
+              .filter(Boolean);
+            recordModelEfforts(modelEfforts, curModelId, arr);
+          }
+          const de = line.match(/^default_effort\s*=\s*"([^"]+)"/) || line.match(/^default_effort\s*=\s*'([^']+)'/);
+          if (de) {
+            const norm = normalizeEffortLevel(de[1]);
+            if (norm) defaultEfforts.set(curModelId, norm);
+          }
+        }
+      }
+      if (boundModel) {
+        push(boundModel, boundModel);
+        if (!boundThinking && defaultEfforts.has(boundModel)) {
+          boundThinking = defaultEfforts.get(boundModel);
+        }
+      }
+      for (const n of named) push(n.id, n.label);
+    } catch (e) {}
+    return { items, boundModel, boundThinking, modelEfforts, source };
+  }
+
   async function readWorkbuddySettingsInfo() {
     const items = [];
     const modelEfforts = {};
@@ -2177,6 +2522,7 @@
     else if (id === "hermes") info = await readHermesSettingsInfo();
     else if (id === "agy") info = await readAgySettingsInfo();
     else if (id === "minimax") info = await readMinimaxSettingsInfo();
+    else if (id === "kimi") info = await readKimiSettingsInfo();
     else if (id === "workbuddy") info = await readWorkbuddySettingsInfo();
 
     const mergedModels = info.items.slice();
@@ -2205,7 +2551,7 @@
           const bin = await resolveExecutable(presetCmd);
           if (bin) {
             const args = id === "pi" ? ["--list-models"] : ["models"];
-            const res = await runRawProcess({ command: bin, args, timeoutMs: 12000 });
+            const res = await runRawProcess({ command: bin, args, timeoutMs: 30000 });
             if (res.exitCode === 0 || res.stdout.trim()) {
               let ompSection = "";
               for (const raw of res.stdout.split(/\r?\n/)) {
@@ -2228,6 +2574,11 @@
                       const effs = thinkingCol.split(",").map((s) => s.trim()).filter(Boolean);
                       recordModelEfforts(modelEfforts, mid, effs);
                       recordModelEfforts(cachedEfforts, mid, effs);
+                      if (ompSection) {
+                        const fullMid = `${ompSection}/${mid}`;
+                        recordModelEfforts(modelEfforts, fullMid, effs);
+                        recordModelEfforts(cachedEfforts, fullMid, effs);
+                      }
                     }
                   }
                   continue;
@@ -2262,6 +2613,28 @@
         if (mid && !seenMerged.has(mid)) {
           seenMerged.add(mid);
           mergedModels.push(cm);
+        }
+      }
+    }
+
+    // Normalize friendly display labels (e.g. "Gemini 4 Hydrogen (XHigh)" in agy settings.json)
+    // to their canonical CLI model ID (e.g. "gemini-4-hydrogen-xhigh") when a discovered model matches.
+    if (boundModel && /[\s()]/.test(boundModel)) {
+      const compact = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+      const targetCompact = compact(boundModel);
+      const exactHit = mergedModels.find((m) => {
+        const mid = typeof m === "string" ? m : m.id;
+        const ml = typeof m === "string" ? "" : m.label;
+        if (!mid || mid === boundModel) return false;
+        return compact(mid) === targetCompact || (ml && ml.toLowerCase() === boundModel.toLowerCase());
+      });
+      if (exactHit) {
+        const oldBound = boundModel;
+        boundModel = typeof exactHit === "string" ? exactHit : exactHit.id;
+        const dupIdx = mergedModels.findIndex((m) => (typeof m === "string" ? m : m.id) === oldBound);
+        if (dupIdx !== -1) {
+          mergedModels.splice(dupIdx, 1);
+          seenMerged.delete(oldBound);
         }
       }
     }
@@ -2502,6 +2875,19 @@
         args,
         stdinText: "",
         mode: "zcode-stream-json",
+        tmpOutputFile: null,
+      };
+    }
+
+    if (backend === "kimi") {
+      const args = ["-p", "--stdin", "--output-format", "text"];
+      if (model) args.push("-m", String(model).trim());
+      args.push(...extra);
+      return {
+        command: commandPath,
+        args,
+        stdinText: fullPrompt,
+        mode: "plain",
         tmpOutputFile: null,
       };
     }
@@ -3301,10 +3687,11 @@
       throw err;
     }
     const launch = await prepareLaunchSpec(commandPath, Array.isArray(acpArgs) ? acpArgs : ["acp"]);
+    const launchEnv = launch.envOverride ? Object.assign({}, env, launch.envOverride) : env;
     const proc = await Subprocess.call({
       command: launch.command,
       arguments: launch.args,
-      environment: env,
+      environment: launchEnv,
       environmentAppend: true,
       workdir,
       stdin: "pipe",
@@ -4018,8 +4405,23 @@
           removed += await removeMatchingInDir(joinRel(".kimi/sessions"), rawId, 2);
         } else if (backend === "hermes") {
           removed += await removeMatchingInDir(joinRel(".hermes/sessions"), rawId, 1);
+          const hermesHomeEnv = getEnvVar("HERMES_HOME");
+          if (hermesHomeEnv) {
+            removed += await removeMatchingInDir(joinFsPath(hermesHomeEnv, "sessions"), rawId, 1);
+          }
+          if (win) {
+            const localAppData = getEnvVar("LOCALAPPDATA") || joinFsPath(home, "AppData\\Local");
+            if (localAppData) {
+              removed += await removeMatchingInDir(joinFsPath(localAppData, "hermes\\sessions"), rawId, 1);
+            }
+          }
         } else if (backend === "dsh") {
           removed += await removeMatchingInDir(joinRel(".dsh/storages/session_projcache/sessions"), rawId, 1);
+          const dRoot = joinRel(".dsh/sessions");
+          for (const wd of await listChildrenQuietly(dRoot)) {
+            if (!String(wd).includes("agent-zotero-cache")) continue;
+            removed += await removeMatchingInDir(wd, rawId, 1);
+          }
         }
       } catch (e) {}
     }
@@ -4068,7 +4470,7 @@
     const prot = protectedIds instanceof Set ? protectedIds : new Set(Array.isArray(protectedIds) ? protectedIds : []);
     let removed = 0;
 
-    for (const rel of [".grok/sessions", ".claude/projects", ".pi/agent/sessions", ".omp/agent/sessions"]) {
+    for (const rel of [".grok/sessions", ".claude/projects", ".pi/agent/sessions", ".omp/agent/sessions", ".dsh/sessions"]) {
       const root = joinRel(rel);
       for (const wd of await listChildrenQuietly(root)) {
         const wdName = String(wd || "").split(/[\\/]/).pop();
@@ -4435,10 +4837,11 @@
     }
 
     const launch = await prepareLaunchSpec(resolvedCmd, spec.args);
+    const launchEnv = launch.envOverride ? Object.assign({}, env, launch.envOverride) : env;
     const proc = await Subprocess.call({
       command: launch.command,
       arguments: launch.args,
-      environment: env,
+      environment: launchEnv,
       environmentAppend: backend !== "codex",
       disclaim: !isWindows() && backend === "codex",
       workdir,
@@ -4630,10 +5033,12 @@
     const Subprocess = getSubprocess();
     const resolved = (await resolveExecutable(command)) || command;
     const launch = await prepareLaunchSpec(resolved, args);
+    const baseEnv = buildEnvironment({});
+    const launchEnv = launch.envOverride ? Object.assign({}, baseEnv, launch.envOverride) : baseEnv;
     const proc = await Subprocess.call({
       command: launch.command,
       arguments: launch.args,
-      environment: buildEnvironment({}),
+      environment: launchEnv,
       workdir,
       stdin: stdinText ? "pipe" : undefined,
       stdout: "pipe",
@@ -4713,6 +5118,7 @@
     readOpencodeSettingsInfo,
     readHermesSettingsInfo,
     readMinimaxSettingsInfo,
+    readKimiSettingsInfo,
     readWorkbuddySettingsInfo,
     runAcpClient,
     runOpencodeAcp,

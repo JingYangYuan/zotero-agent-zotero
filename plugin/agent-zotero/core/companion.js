@@ -4144,7 +4144,20 @@
         }
         await saveSessions(k, data);
         if (opts && opts.deleteCliSessions && removedCliSessions.length && typeof Runner.cleanupCliSessions === "function") {
-          Runner.cleanupCliSessions(removedCliSessions).catch(() => {});
+          const protectedIds = collectProtectedCliSessionIds();
+          const toDelete = removedCliSessions.filter((r) => r && r.sessionId && !protectedIds.has(String(r.sessionId).trim()));
+          if (toDelete.length) {
+            Runner.cleanupCliSessions(toDelete).catch(() => {});
+            if (typeof global.setTimeout === "function") {
+              global.setTimeout(() => {
+                const freshProtected = collectProtectedCliSessionIds();
+                const retryList = toDelete.filter((r) => r && r.sessionId && !freshProtected.has(String(r.sessionId).trim()));
+                if (retryList.length) {
+                  Runner.cleanupCliSessions(retryList).catch(() => {});
+                }
+              }, 1500);
+            }
+          }
         }
         const active = data.sessions.find((s) => s.id === data.activeId);
         const running = active ? state.activeRuns.has(`sb:${k}:${active.id}`) : false;
@@ -5365,8 +5378,9 @@
           if (!isAgentPanelOpen(win)) return;
           const zp = win.ZoteroPane;
           const zcp = win.ZoteroContextPane;
-          const itemOpen = Boolean(zp && zp.itemPane && !zp.itemPane.collapsed);
-          const ctxOpen = Boolean(zcp && !zcp.collapsed);
+          const onLibTab = isLibraryTabActive(win);
+          const itemOpen = onLibTab && Boolean(zp && zp.itemPane && !zp.itemPane.collapsed);
+          const ctxOpen = !onLibTab && Boolean(zcp && !zcp.collapsed);
           if (itemOpen || ctxOpen) {
             if (ps) {
               ps.restoreItemPaneOnClose = false;
@@ -5587,6 +5601,18 @@
     }
   }
 
+  function isLibraryTabActive(win) {
+    try {
+      const zt = win && win.Zotero_Tabs;
+      if (!zt) return !getActiveReaderTabKey(win);
+      if (zt.selectedType) return zt.selectedType === "library";
+      if (zt.selectedID) return zt.selectedID === "zotero-tab-main";
+      return !getActiveReaderTabKey(win);
+    } catch (e) {
+      return !getActiveReaderTabKey(win);
+    }
+  }
+
   function getActiveReaderTabKey(win) {
     try {
       const selID = win && win.Zotero_Tabs && win.Zotero_Tabs.selectedID;
@@ -5666,20 +5692,28 @@
     }
     syncLibraryToolbarBtnState(win, true);
     applyHostFlexShrink(win.document, true);
-    // Clean right-side mutual exclusion covering BOTH Zotero 11 right panes:
+    // Clean right-side mutual exclusion covering Zotero 11's two right panes:
     //   - Library tab: ZoteroPane.itemPane
-    //   - Reader tab:  ZoteroContextPane
+    //   - Reader / other tabs: ZoteroContextPane
+    // Only collapse & remember the pane belonging to the currently active tab so
+    // closing 伴读 never restores both panes side-by-side.
     try {
+      const onLibTab = isLibraryTabActive(win);
       const zp = win.ZoteroPane;
-      if (zp && zp.itemPane && !zp.itemPane.collapsed) {
-        if (ps) ps.restoreItemPaneOnClose = true;
-        zp.itemPane.collapsed = true;
-        if (typeof zp.updateLayoutConstraints === "function") zp.updateLayoutConstraints();
-      }
       const zcp = win.ZoteroContextPane;
-      if (zcp && !zcp.collapsed) {
-        if (ps) ps.restoreContextPaneOnClose = true;
-        zcp.collapsed = true;
+      if (onLibTab) {
+        if (ps) ps.restoreContextPaneOnClose = false;
+        if (zp && zp.itemPane && !zp.itemPane.collapsed) {
+          if (ps) ps.restoreItemPaneOnClose = true;
+          zp.itemPane.collapsed = true;
+          if (typeof zp.updateLayoutConstraints === "function") zp.updateLayoutConstraints();
+        }
+      } else {
+        if (ps) ps.restoreItemPaneOnClose = false;
+        if (zcp && !zcp.collapsed) {
+          if (ps) ps.restoreContextPaneOnClose = true;
+          zcp.collapsed = true;
+        }
       }
     } catch (e) {}
     const wasCollapsed =
@@ -5835,24 +5869,27 @@
         resetAgentPanelInlineStyles(panel);
         panel.style.width = `${curW}px`;
         panel.style.minWidth = isWindowsHost() ? "260px" : "280px";
-        // Restore whichever Zotero 11 right pane was auto-collapsed when 伴读 opened
-        if (ps && ps.restoreItemPaneOnClose) {
+        // Restore ONLY the Zotero 11 right pane belonging to the currently active tab
+        // so both panes never appear side-by-side after closing 伴读.
+        const onLibTab = isLibraryTabActive(win);
+        const wantItem = Boolean(ps && ps.restoreItemPaneOnClose);
+        const wantCtx = Boolean(ps && ps.restoreContextPaneOnClose);
+        if (ps) {
           ps.restoreItemPaneOnClose = false;
-          try {
+          ps.restoreContextPaneOnClose = false;
+        }
+        try {
+          if (onLibTab) {
             const zp = win.ZoteroPane;
-            if (zp && zp.itemPane) {
+            if (wantItem && zp && zp.itemPane) {
               zp.itemPane.collapsed = false;
               if (typeof zp.updateLayoutConstraints === "function") zp.updateLayoutConstraints();
             }
-          } catch (e) {}
-        }
-        if (ps && ps.restoreContextPaneOnClose) {
-          ps.restoreContextPaneOnClose = false;
-          try {
+          } else {
             const zcp = win.ZoteroContextPane;
-            if (zcp) zcp.collapsed = false;
-          } catch (e) {}
-        }
+            if (wantCtx && zcp) zcp.collapsed = false;
+          }
+        } catch (e) {}
       }, 310);
       if (ps) ps.animTimer = timer;
       else state.agentPanelAnimTimer = timer;
