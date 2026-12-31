@@ -80,7 +80,7 @@
   function rewriteMarkdownImageUrls(text, replacer) {
     const src = String(text || "");
     if (!src || (!src.includes("![") && !/<img\b/i.test(src))) return src;
-    let out = src.replace(/(!\[[^\]]*\]\()([^)\s]+)(\s*(?:"[^"]*")?\s*\))/g, (full, pre, url, post) => {
+    let out = src.replace(/(!\[[^\]]*\]\()(file:\/\/[^)"\r\n]+|[^)\s]+)(\s*(?:"[^"]*")?\s*\))/gi, (full, pre, url, post) => {
       const next = replacer(url);
       return next && next !== url ? `${pre}${next}${post}` : full;
     });

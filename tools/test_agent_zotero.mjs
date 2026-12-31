@@ -4617,11 +4617,19 @@ await test("Portable image sync: relative normalization, bbox preservation, opt-
         text: "Remote",
         md: "![Remote](https://cdn.example.com/pic.png)",
       },
+      {
+        id: "b0003",
+        page: 4,
+        type: "figure",
+        text: "Unencoded Space",
+        md: "![Figure p.4](file:///Users/alice/Library/Application Support/Zotero/Profiles/x/agent-zotero-cache/IMG12345/figures/p4_fig4.png)",
+      },
     ],
   };
   const normDoc = Cache.normalizeDocImagesToRelative(legacyDoc);
   assert.equal(normDoc.blocks[0].md, "![Fig 1](images/p1_fig.jpg)");
   assert.equal(normDoc.blocks[1].md, "![Remote](https://cdn.example.com/pic.png)");
+  assert.equal(normDoc.blocks[2].md, "![Figure p.4](figures/p4_fig4.png)");
   assert.equal(Cache.normalizeDocImagesToRelative(normDoc), normDoc, "already-normalized doc must keep identity");
 
   const displayDoc = Cache.resolveDocImagesForDisplay(normDoc, "IMG12345", { bustToken: "42" });
@@ -4629,9 +4637,10 @@ await test("Portable image sync: relative normalization, bbox preservation, opt-
   assert.equal(normDoc.blocks[0].md, "![Fig 1](images/p1_fig.jpg)", "display resolution must never mutate stored doc");
 
   const refs = Cache.collectDocImageRefs(normDoc);
-  assert.equal(refs.length, 1);
+  assert.equal(refs.length, 2);
   assert.deepEqual(JSON.parse(JSON.stringify(refs[0].bbox)), [100, 200, 900, 600]);
   assert.equal(refs[0].page, 2);
+  assert.equal(refs[1].relPath, "figures/p4_fig4.png");
 
   // 4. MinerU contentListToBlocks preserves bbox/imageFile & emits relative images/ path
   const fromCl = MinerU.contentListToBlocks(
@@ -4781,12 +4790,13 @@ await test("Portable image sync: relative normalization, bbox preservation, opt-
   };
   const restored = await Exp.restoreImagesFromAttachment(parent, "IMG12345", normDoc, cacheB, { extractZip: extractZipMock });
   assert.equal(restored.restored, 1);
-  assert.equal(restored.missing, 0);
+  assert.equal(restored.missing, 1, "unpacked figures/p4_fig4.png remains missing cleanly");
   assert.deepEqual(Array.from(binFiles.get(cacheB.getLocalImagePath("IMG12345", "images/p1_fig.jpg"))), Array.from(imgBytesA));
 
-  // Second restore is skipped because local file already exists
+  // Second restore finds no packed copy for p4_fig4.png but never re-extracts p1_fig.jpg
   const restoredAgain = await Exp.restoreImagesFromAttachment(parent, "IMG12345", normDoc, cacheB, { extractZip: extractZipMock });
-  assert.equal(restoredAgain.skipped, true);
+  assert.equal(restoredAgain.restored, 0);
+  assert.equal(restoredAgain.missing, 1);
 
   // 6. Real PyMuPDF crop_pdf_regions.py end-to-end check (when PyMuPDF is available)
   let hasFitz = false;
