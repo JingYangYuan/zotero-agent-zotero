@@ -1,0 +1,19 @@
+/* Zotero-Agent-Zotero — Shared Theme, Typography & Markdown/Math/Fold Tokens
+ * Single source of truth for cross-platform font stacks and shared visual rules
+ * used by reader.css and agent.css.
+ */
+
+:root {
+  --font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", "Hiragino Sans GB", sans-serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", "Hiragino Sans GB", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, Menlo, monospace;
+}
+
+.cc-fold > summary::before {
+  transition: transform 0.16s ease;
+}
+
+.cc-math-block,
+.cc-math-inline {
+  font-family: "STIX Two Math", "Cambria Math", "Latin Modern Math", Georgia, serif;
+}

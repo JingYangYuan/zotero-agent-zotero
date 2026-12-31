@@ -18,6 +18,13 @@ var AgentMCP = new function () {
 
   const PREF = "zotero-agent-mcp.";
   const BASE = "/zotero-agent-mcp";
+  const _Platform = typeof ZoteroAgentPlatform !== "undefined" ? ZoteroAgentPlatform : null;
+  const _LangUtils = typeof ZoteroAgentLangUtils !== "undefined" ? ZoteroAgentLangUtils : null;
+  const _MineruStore = typeof ZoteroAgentMineruStore !== "undefined" ? ZoteroAgentMineruStore : null;
+  const _PrefsStore = typeof ZoteroAgentPrefsStore !== "undefined" ? ZoteroAgentPrefsStore : null;
+  const _runKeyed = _Platform && typeof _Platform.createKeyedQueue === "function"
+    ? _Platform.createKeyedQueue()
+    : (_k, fn) => fn();
   const MAX_FULLTEXT_CHARS_DEFAULT = 200000;
   const MAX_FULLTEXT_CHARS_HARD = 2000000;
   const MAX_NOTE_CHARS = 500000;
@@ -156,6 +163,7 @@ var AgentMCP = new function () {
   }
 
   function mineruApiUrl() {
+    if (_MineruStore) return _MineruStore.getApiUrl();
     let raw = String(getPref("mineruApiUrl") || "").trim();
     if (!raw) {
       try {
@@ -166,6 +174,7 @@ var AgentMCP = new function () {
   }
 
   function getAzPref(key) {
+    if (_PrefsStore) return _PrefsStore.getAz(key);
     try {
       return Zotero.Prefs.get(AZ_PREF_PREFIX + key, true);
     } catch (e) {
@@ -174,12 +183,20 @@ var AgentMCP = new function () {
   }
 
   function setAzPref(key, value) {
+    if (_PrefsStore) {
+      try { _PrefsStore.setAz(key, value); } catch (e) {}
+      return;
+    }
     try {
       Zotero.Prefs.set(AZ_PREF_PREFIX + key, value, true);
     } catch (e) {}
   }
 
   async function restoreMineruToken() {
+    if (_MineruStore) {
+      await _MineruStore.restoreOnce();
+      return;
+    }
     let ownFile = mineruTokenFilePath();
     let azFile = agentZoteroTokenFilePath();
     let ownSaved = "";
@@ -232,6 +249,9 @@ var AgentMCP = new function () {
   }
 
   this.setMineruToken = async function (value) {
+    if (_MineruStore) {
+      return await _MineruStore.saveToken(value);
+    }
     let tok = String(value || "").trim();
     setPref("mineruToken", tok);
     setAzPref("mineruApiToken", tok);
@@ -260,6 +280,7 @@ var AgentMCP = new function () {
   };
 
   this.syncMineruOption = function (key, value) {
+    if (_MineruStore) return _MineruStore.setOption(key, value);
     if (!MINERU_OPTION_KEYS.has(key)) return false;
     setPref(key, value);
     setAzPref(key, value);
@@ -310,17 +331,19 @@ var AgentMCP = new function () {
 
   async function audit(entry) {
     if (!getPref("audit")) return;
-    try {
-      let path = auditPath();
-      let line = JSON.stringify(entry) + "\n";
-      if (await IOUtils.exists(path)) {
-        await IOUtils.writeUTF8(path, line, { mode: "append" });
-      } else {
-        await IOUtils.writeUTF8(path, line);
+    return _runKeyed("audit", async () => {
+      try {
+        let path = auditPath();
+        let line = JSON.stringify(entry) + "\n";
+        if (await IOUtils.exists(path)) {
+          await IOUtils.writeUTF8(path, line, { mode: "append" });
+        } else {
+          await IOUtils.writeUTF8(path, line);
+        }
+      } catch (e) {
+        Zotero.debug("AgentMCP: audit write failed: " + e);
       }
-    } catch (e) {
-      Zotero.debug("AgentMCP: audit write failed: " + e);
-    }
+    });
   }
 
   async function rotateAuditIfHuge() {
@@ -354,7 +377,7 @@ var AgentMCP = new function () {
   // ---------- library helpers ----------
   async function resolveLibrary(param) {
     if (!param || param === "user" || param === "my" || param === "mylibrary") {
-      return Zotero.Libraries.userLibraryID;
+      return checkLibraryAllowed(Zotero.Libraries.userLibraryID);
     }
     if (param === "all") {
       throw new ABError(400, "bad_request", "'all' is only valid on /search; give a libraryID for this endpoint (see /libraries)");
@@ -364,6 +387,9 @@ var AgentMCP = new function () {
     }
     let id = parseInt(param, 10);
     if (Zotero.Libraries.exists(id)) {
+      if (Zotero.Libraries.getType(id) === "feed") {
+        throw new ABError(403, "library_not_allowed", `Feed library ${id} is not accessible`);
+      }
       return checkLibraryAllowed(id);
     }
     // Maybe they passed a Zotero *group* id rather than the internal libraryID
@@ -371,6 +397,9 @@ var AgentMCP = new function () {
       let groups = await Zotero.Groups.getAll();
       let g = groups.find((x) => x.id === id);
       if (g && Zotero.Libraries.exists(g.libraryID)) {
+        if (Zotero.Libraries.getType(g.libraryID) === "feed") {
+          throw new ABError(403, "library_not_allowed", `Feed library ${g.libraryID} is not accessible`);
+        }
         return checkLibraryAllowed(g.libraryID);
       }
     } catch (e) {}
@@ -683,13 +712,24 @@ var AgentMCP = new function () {
     }
   }
 
+  async function readMineruCache(att, fp) {
+    const cached = await readTextIfExists(mineruCachePath(att, fp));
+    return cached && cached.trim() ? cached : "";
+  }
+
   async function writeMineruJobs(jobs) {
-    try {
-      await IOUtils.makeDirectory(bridgeDir(), { ignoreExisting: true, createAncestors: true });
-      await IOUtils.writeUTF8(mineruJobsPath(), JSON.stringify(jobs));
-    } catch (e) {
-      Zotero.debug("AgentMCP: mineru jobs write failed: " + e);
-    }
+    return _runKeyed("mineru-jobs", async () => {
+      try {
+        await IOUtils.makeDirectory(bridgeDir(), { ignoreExisting: true, createAncestors: true });
+        if (_Platform && typeof _Platform.atomicWriteUTF8 === "function") {
+          await _Platform.atomicWriteUTF8(mineruJobsPath(), JSON.stringify(jobs));
+        } else {
+          await IOUtils.writeUTF8(mineruJobsPath(), JSON.stringify(jobs));
+        }
+      } catch (e) {
+        Zotero.debug("AgentMCP: mineru jobs write failed: " + e);
+      }
+    });
   }
 
   async function writeMineruCache(att, fp, content) {
@@ -880,9 +920,13 @@ var AgentMCP = new function () {
     // "application/pdf" yields 403 SignatureDoesNotMatch. Zotero's HTTP helper
     // deletes a literal "multipart/form-data" header, which makes XHR send the
     // ArrayBuffer without any Content-Type — exactly what the signature expects.
+    let uploadBuf =
+      bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+        ? bytes.buffer
+        : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
     let up = await Zotero.HTTP.request("PUT", url, {
       headers: { "Content-Type": "multipart/form-data" },
-      body: bytes.buffer,
+      body: uploadBuf,
       timeout: 0,
       successCodes: false,
       errorDelayMax: 0,
@@ -962,7 +1006,7 @@ var AgentMCP = new function () {
 
     let jobs = await readMineruJobs();
     let job = jobs[key];
-    if (job && (job.state === "done" || Date.now() - job.submittedAt > MINERU_JOB_MAX_AGE_MS)) {
+    if (job && Date.now() - job.submittedAt > MINERU_JOB_MAX_AGE_MS) {
       delete jobs[key];
       await writeMineruJobs(jobs);
       job = null;
@@ -1031,8 +1075,10 @@ var AgentMCP = new function () {
       .finally(() => mineruRunners.delete(key));
   }
 
+  let mineruShuttingDown = false;
+
   async function mineruRunJob(key, att, fp) {
-    while (true) {
+    while (!mineruShuttingDown) {
       let jobs = await readMineruJobs();
       let job = jobs[key];
       if (!job || job.state === "done" || job.state === "failed") return;
@@ -1044,6 +1090,7 @@ var AgentMCP = new function () {
         return;
       }
       await Zotero.Promise.delay(MINERU_POLL_MS);
+      if (mineruShuttingDown) return;
       try {
         let result = await mineruPoll(job, mineruAssetDir(att, fp));
         jobs = await readMineruJobs();
@@ -1072,7 +1119,13 @@ var AgentMCP = new function () {
       } catch (e) {
         jobs = await readMineruJobs();
         job = jobs[key] || job;
-        if (e instanceof ABError && (e.code === "ocr_failed" || e.code === "ocr_auth_failed" || e.code === "ocr_too_large")) {
+        if (
+          e instanceof ABError &&
+          (e.code === "ocr_failed" ||
+            e.code === "ocr_auth_failed" ||
+            e.code === "ocr_too_large" ||
+            e.code === "ocr_page_limit")
+        ) {
           job.state = "failed";
           job.error = e.message;
           jobs[key] = job;
@@ -1302,21 +1355,13 @@ var AgentMCP = new function () {
     const getAzCacheFiles = (docObj) => {
       let lang = "简体中文";
       try {
-        lang = String(Zotero.Prefs.get("extensions.agent-zotero.targetLang") || "简体中文").trim();
+        lang = String(getAzPref("targetLang") || "简体中文").trim();
       } catch (e) {}
-      const low = lang.toLowerCase();
-      const isZh = !low || /中文|汉语|汉文|zh|chinese|简体|繁體|繁体/.test(low);
-      let key = "zh";
-      if (!isZh) {
-        if (/^(?:en|eng|english|英文|英语)$/.test(low) || /\benglish\b/.test(low)) key = "en";
-        else if (/日本|日语|日文|japanese|\bja\b|\bjp\b/i.test(lang)) key = "ja";
-        else if (/韩语|韩文|한국어|korean|\bko\b/i.test(lang)) key = "ko";
-        else if (/法语|法文|fran[cç]ais|french|\bfr\b/i.test(lang)) key = "fr";
-        else if (/德语|德文|deutsch|german|\bde\b/i.test(lang)) key = "de";
-        else if (/西班牙|espa[nñ]ol|spanish|\bes\b/i.test(lang)) key = "es";
-        else if (/俄语|俄文|русский|russian|\bru\b/i.test(lang)) key = "ru";
-        else key = low.replace(/[^a-z0-9\u3400-\u9fff]+/g, "_").replace(/^_|_$/g, "") || "other";
-      }
+      const isZh = _LangUtils
+        ? _LangUtils.isTargetChineseLang(lang)
+        : !lang || /中文|汉语|汉文|zh|chinese|简体|繁體|繁体/i.test(lang);
+      const trFile = _LangUtils ? _LangUtils.getTranslationsFilename(lang) : "translations.json";
+      const glFile = _LangUtils ? _LangUtils.getGlossaryFilename(lang) : "glossary.json";
       let docIsZh = false;
       if (docObj && Array.isArray(docObj.blocks)) {
         let sample = "";
@@ -1325,13 +1370,17 @@ var AgentMCP = new function () {
           sample += " " + String(b.text || "");
           if (sample.length > 20000) break;
         }
-        let cjk = (sample.match(/[\u3400-\u9fff]/g) || []).length;
-        let lat = (sample.match(/[a-zA-Z]/g) || []).length;
-        docIsZh = cjk >= 20 && cjk / Math.max(1, cjk + lat) >= 0.45;
+        if (_LangUtils) {
+          docIsZh = _LangUtils.isChineseText(sample);
+        } else {
+          let cjk = (sample.match(/[\u3400-\u9fff]/g) || []).length;
+          let lat = (sample.match(/[a-zA-Z]/g) || []).length;
+          docIsZh = cjk >= 20 && cjk / Math.max(1, cjk + lat) >= 0.45;
+        }
       }
       return {
-        trFile: key === "zh" ? "translations.json" : `translations.${key}.json`,
-        glFile: key === "zh" ? "glossary.json" : `glossary.${key}.json`,
+        trFile,
+        glFile,
         skipTranslations: isZh && docIsZh,
         isZhTarget: isZh,
       };
@@ -1512,7 +1561,7 @@ var AgentMCP = new function () {
       throw new ABError(404, "no_attachment", "Item has no readable attachment (need a PDF/EPUB/text file attachment)");
     }
 
-    // 4. Explicit mineru mode: reuse Agent-Zotero MinerU cache when not forcing re-OCR
+    // 4. Explicit mineru mode: reuse cached MinerU markdown even if scope-files is off
     if (source === "mineru") {
       let path = await ensureAttachmentFile(att);
       if (ocr !== "force") {
@@ -1521,6 +1570,14 @@ var AgentMCP = new function () {
         if (azMd) {
           return sliceFulltext(
             { content: azMd, contentType: "text/markdown", sourceType: "agent-zotero-mineru-cache", attachmentKey: att.key },
+            offset,
+            maxChars
+          );
+        }
+        let ownMd = await readMineruCache(att, fp);
+        if (ownMd) {
+          return sliceFulltext(
+            { content: ownMd, contentType: "text/markdown", sourceType: "mineru-cache", attachmentKey: att.key },
             offset,
             maxChars
           );
@@ -1585,9 +1642,23 @@ var AgentMCP = new function () {
         }
       }
       let noText = `Attachment '${att.key}' (${contentType}) has no extractable text layer (scanned PDF without OCR?)`;
-      if (ocr === "never") throw new ABError(415, "extraction_unavailable", noText);
+      // Strict source="zotero" NEVER triggers MinerU cloud OCR
+      if (source === "zotero" || ocr === "never") {
+        throw new ABError(415, "extraction_unavailable", noText);
+      }
       if (contentType !== "application/pdf") {
         throw new ABError(415, "extraction_unavailable", `${noText}; only PDFs can be OCR'd automatically`);
+      }
+      if (ocr !== "force") {
+        let fp = await attachmentFingerprint(path);
+        let cachedMd = await readMineruCache(att, fp);
+        if (cachedMd) {
+          return sliceFulltext(
+            { content: cachedMd, contentType: "text/markdown", sourceType: "mineru-cache", attachmentKey: att.key },
+            offset,
+            maxChars
+          );
+        }
       }
       if (!scopeEnabled("files")) {
         throw new ABError(415, "extraction_unavailable", `${noText}; OCR is disabled because the files scope is off (PDFs would be uploaded to MinerU)`);
@@ -1664,9 +1735,13 @@ var AgentMCP = new function () {
       .replace(/<br\s*\/?>/gi, "\n")
       .replace(/<\/(p|div|h\d|li|tr)>/gi, "\n")
       .replace(/<[^>]+>/g, "")
-      .replace(/&nbsp;/g, " ")
-      .replace(/&amp;/g, "&")
-      .replace(/&lt;/g, "<")
+      .replace(/&nbsp;|&#160;/gi, " ")
+      .replace(/&lt;/gi, "<")
+      .replace(/&gt;/gi, ">")
+      .replace(/&quot;/gi, '"')
+      .replace(/&apos;|&#39;/gi, "'")
+      .replace(/&mdash;/gi, "—")
+      .replace(/&amp;/gi, "&")
       .replace(/&gt;/g, ">")
       .replace(/&quot;/g, '"')
       .replace(/&#39;/g, "'")
@@ -1793,6 +1868,7 @@ var AgentMCP = new function () {
 
   async function createPDFAnnotation(opts = {}) {
     let libID = opts.libraryID !== undefined && opts.libraryID !== null ? Number(opts.libraryID) : Zotero.Libraries.userLibraryID;
+    requireEditable(libID);
     let att = null;
     if (opts.attachmentKey) {
       try {
@@ -1804,7 +1880,7 @@ var AgentMCP = new function () {
       let parent = await resolveParentRegularItem(item);
       att = await resolveAttachment(parent || item);
     }
-    if (!att || (typeof att.isAttachment === "function" && !att.isAttachment())) {
+    if (!att || att.deleted || (typeof att.isAttachment === "function" && !att.isAttachment())) {
       throw new ABError(404, "attachment_not_found", "No PDF attachment found for this item");
     }
     let pageIndex = Math.max(0, (parseInt(opts.page, 10) || 1) - 1);
@@ -1871,8 +1947,12 @@ var AgentMCP = new function () {
   this.updatePDFAnnotation = async function ({ key, libraryID, comment, color } = {}) {
     if (!key) throw new ABError(400, "missing_key", "Annotation key required");
     let libID = libraryID !== undefined && libraryID !== null ? Number(libraryID) : Zotero.Libraries.userLibraryID;
+    requireEditable(libID);
     let ann = await Zotero.Items.getByLibraryAndKeyAsync(libID, String(key).trim());
     if (!ann || ann.deleted) throw new ABError(404, "not_found", "Annotation not found");
+    if (typeof ann.isAnnotation !== "function" || !ann.isAnnotation()) {
+      throw new ABError(400, "not_annotation", `Item ${ann.key} is not an annotation`);
+    }
     if (comment !== undefined) ann.annotationComment = String(comment || "").trim();
     if (color && /^#[0-9a-fA-F]{6}$/.test(String(color).trim())) {
       ann.annotationColor = String(color).trim().toLowerCase();
@@ -1888,8 +1968,12 @@ var AgentMCP = new function () {
   this.deletePDFAnnotation = async function ({ key, libraryID } = {}) {
     if (!key) throw new ABError(400, "missing_key", "Annotation key required");
     let libID = libraryID !== undefined && libraryID !== null ? Number(libraryID) : Zotero.Libraries.userLibraryID;
+    requireEditable(libID);
     let ann = await Zotero.Items.getByLibraryAndKeyAsync(libID, String(key).trim());
-    if (!ann || ann.deleted) return { deleted: true, key: String(key) };
+    if (!ann || ann.deleted) throw new ABError(404, "not_found", "Annotation not found");
+    if (typeof ann.isAnnotation !== "function" || !ann.isAnnotation()) {
+      throw new ABError(400, "not_annotation", `Item ${ann.key} is not an annotation`);
+    }
     if (typeof ann.eraseTx === "function") {
       await ann.eraseTx();
     } else {
@@ -2219,8 +2303,7 @@ var AgentMCP = new function () {
     let timer = null;
     let timedOut = false;
     let work = (async () => {
-      let stdout = await readPipe(proc.stdout);
-      let stderr = await readPipe(proc.stderr);
+      let [stdout, stderr] = await Promise.all([readPipe(proc.stdout), readPipe(proc.stderr)]);
       let { exitCode } = await proc.wait();
       return { code: exitCode, stdout, stderr };
     })();
@@ -2268,7 +2351,13 @@ var AgentMCP = new function () {
         }
       }
     } else {
-      // Zotero 10 has no Services.env, so probe the usual install locations instead of PATH.
+      let pathEnv = envVar("PATH");
+      if (pathEnv) {
+        for (let seg of pathEnv.split(":")) {
+          let d = seg.trim();
+          if (d) dirs.push(d);
+        }
+      }
       dirs.push("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin");
       if (home) {
         for (let rel of [".local/bin", ".volta/bin", ".bun/bin", ".nvm/current/bin"]) {
@@ -2515,15 +2604,22 @@ var AgentMCP = new function () {
     // shape is too custom to splice safely, so expose it as a manual entry:
     // detect the file and let the UI copy a YAML snippet.
     if (c.format === "manual-yaml") {
-      let yml = expandPath("~/.dsh/config.yaml");
-      if (await IOUtils.exists(yml)) {
-        out.path = yml;
-        out.pathExists = true;
-        try {
-          let text = await IOUtils.readUTF8(yml);
-          out.configured = /zotero-agent-mcp/.test(text) || /zotero-agent/.test(text);
-        } catch (e) {
-          out.error = String((e && e.message) || e);
+      for (let cand of [
+        "~/.dsh/profiles/desktop/cordis.patch.yml",
+        "~/.dsh/settings.yaml",
+        "~/.dsh/config.yaml",
+      ]) {
+        let yml = expandPath(cand);
+        if (yml && (await IOUtils.exists(yml))) {
+          out.path = yml;
+          out.pathExists = true;
+          try {
+            let text = await IOUtils.readUTF8(yml);
+            out.configured = /zotero-agent-mcp/.test(text) || /zotero-agent/.test(text);
+          } catch (e) {
+            out.error = String((e && e.message) || e);
+          }
+          break;
         }
       }
       return out;
@@ -2546,17 +2642,16 @@ var AgentMCP = new function () {
     out.pathExists = true;
     try {
       let stat = await IOUtils.stat(existing);
+      let escapedKey = c.key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       if (stat.size > 4 * 1024 * 1024) {
         // Very large profiles (~/.claude.json) — avoid a full parse, scan for the key.
         let text = await IOUtils.readUTF8(existing);
-        out.configured = new RegExp(`"${c.key}"\\s*:`).test(text);
+        out.configured = new RegExp(`"${escapedKey}"\\s*:`).test(text);
         return out;
       }
       let text = (await IOUtils.readUTF8(existing)).replace(/^\uFEFF/, "");
       if (c.format === "toml-codex") {
-        let mainRe = new RegExp(
-          `^\\[mcp_servers\\."?${c.key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}"?\\]\\s*$`
-        );
+        let mainRe = new RegExp(`^\\[mcp_servers\\."?${escapedKey}"?\\]\\s*$`);
         for (let line of text.split(/\r?\n/)) {
           if (/^\s*\[/.test(line) && mainRe.test(line.trim())) {
             out.configured = true;
@@ -2569,7 +2664,7 @@ var AgentMCP = new function () {
       try {
         doc = JSON.parse(text);
       } catch (e) {
-        out.configured = new RegExp(`"${c.key}"\\s*:`).test(text);
+        out.configured = new RegExp(`"${escapedKey}"\\s*:`).test(text);
         out.error = out.configured ? null : "JSON 无法解析";
         return out;
       }
@@ -2776,16 +2871,34 @@ var AgentMCP = new function () {
     }
     return insertIntoObject(text, node, '"' + key + '": ' + valueJson);
   }
-  // Create a missing container path and put the entry inside it.
+  // Create missing container suffix inside the deepest existing object (prevents duplicate root keys).
   function jsonCreateEntry(text, pathKeys, key, valueJson) {
     let root = skipWs(text, 0);
     if (text[root] !== "{") return null;
-    let value = "{" + JSON.stringify(key) + ": " + valueJson + "}";
-    for (let i = pathKeys.length - 1; i >= 1; i--) {
-      value = "{" + JSON.stringify(pathKeys[i]) + ": " + value + "}";
+    let depth = 0;
+    let targetNode = root;
+    while (depth < pathKeys.length) {
+      let existing = findMember(text, targetNode, pathKeys[depth]);
+      if (!existing) break;
+      let valStart = skipWs(text, existing.valueStart);
+      if (text[valStart] !== "{") return null;
+      targetNode = valStart;
+      depth++;
     }
-    let member = pathKeys.length ? JSON.stringify(pathKeys[0]) + ": " + value : JSON.stringify(key) + ": " + valueJson;
-    return insertIntoObject(text, root, member);
+    let missing = pathKeys.slice(depth);
+    let value = valueJson;
+    if (missing.length) {
+      value = "{" + JSON.stringify(key) + ": " + valueJson + "}";
+      for (let i = missing.length - 1; i >= 1; i--) {
+        value = "{" + JSON.stringify(missing[i]) + ": " + value + "}";
+      }
+      return insertIntoObject(text, targetNode, JSON.stringify(missing[0]) + ": " + value);
+    }
+    let existingLeaf = findMember(text, targetNode, key);
+    if (existingLeaf) {
+      return text.slice(0, existingLeaf.valueStart) + valueJson + text.slice(existingLeaf.valueEnd);
+    }
+    return insertIntoObject(text, targetNode, JSON.stringify(key) + ": " + valueJson);
   }
   function jsonRemoveEntry(text, pathKeys, key) {
     let node = jsonNodeAt(text, pathKeys);
@@ -2856,20 +2969,13 @@ var AgentMCP = new function () {
     return null;
   }
 
-  async function backupOnce(path) {
-    let backup = path + ".zotero-agent-mcp.bak";
-    try {
-      if (await IOUtils.exists(backup)) return backup;
-      if (await IOUtils.exists(path)) await IOUtils.copy(path, backup);
-      return backup;
-    } catch (e) {
-      return "";
-    }
-  }
-
   async function writeAtomic(path, text) {
+    if (typeof _Platform !== "undefined" && _Platform && typeof _Platform.atomicWriteUTF8 === "function") {
+      await _Platform.atomicWriteUTF8(path, text);
+      return;
+    }
     let dest = normalizePath(path);
-    let tmp = dest + ".zotero-agent-mcp.tmp";
+    let tmp = `${dest}.tmp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     try {
       await IOUtils.writeUTF8(dest, text, { tmpPath: tmp });
     } catch (e) {
@@ -2950,14 +3056,12 @@ var AgentMCP = new function () {
       return { id: c.id, ok: false, error: String((e && e.message) || e) };
     }
     if (next === original) return { id: c.id, ok: true, path, unchanged: true };
-    let backup = "";
     try {
-      if (target.exists) backup = await backupOnce(path);
       await writeAtomic(path, next);
     } catch (e) {
       return { id: c.id, ok: false, error: "写入失败：" + String((e && e.message) || e) };
     }
-    return { id: c.id, ok: true, path, backup, removed: !!remove };
+    return { id: c.id, ok: true, path, backup: "", removed: !!remove };
   }
   this.applyClientConfig = applyClientConfig;
 
@@ -3066,6 +3170,15 @@ var AgentMCP = new function () {
       let parentExists = false;
       try {
         parentExists = (await IOUtils.exists(parent)) || (await IOUtils.exists(clientRoot));
+        if (!parentExists && Array.isArray(c.detectPaths)) {
+          for (let dp of c.detectPaths) {
+            let expanded = expandPath(dp);
+            if (expanded && (await IOUtils.exists(expanded))) {
+              parentExists = true;
+              break;
+            }
+          }
+        }
       } catch (e) {}
       out.push({ id: c.id, label: c.label || c.id, dir, parentExists });
     }
@@ -3096,12 +3209,15 @@ var AgentMCP = new function () {
     if (!src) return { dir: target.dir, ok: false, error: "skill source missing" };
     let parent = parentDirPath(target.dir);
     let clientRoot = parentDirPath(parent);
-    if (!(await IOUtils.exists(parent)) && !(await IOUtils.exists(clientRoot))) {
+    if (!target.parentExists && !(await IOUtils.exists(parent)) && !(await IOUtils.exists(clientRoot))) {
       return { dir: target.dir, ok: false, error: "客户端目录不存在" };
     }
-    await IOUtils.makeDirectory(parent, { ignoreExisting: true });
+    await IOUtils.makeDirectory(parent, { ignoreExisting: true, createAncestors: true });
     // Clean up a previous install of ours before recreating it.
     await removeSkillOne(target.dir, { quiet: true });
+    if (await IOUtils.exists(target.dir)) {
+      return { dir: target.dir, ok: false, error: "目标路径已存在非插件目录，已跳过以免覆盖" };
+    }
     let mode = "copy";
     if (!Zotero.isWin) {
       let ln = await systemTool("ln");
@@ -3140,8 +3256,8 @@ var AgentMCP = new function () {
         }
       } else {
         let file = joinPath(dir, "SKILL.md");
-        let cur = await readTextIfExists(file);
-        if (cur !== null && cur === String(AgentMCP._skillSource || "")) {
+        // Remove plugin-owned SKILL.md even after upgrades (when content differs from new _skillSource)
+        if (entry.source || entry.version || entry.id) {
           await IOUtils.remove(file, { ignoreAbsent: true });
         }
         // Only drop the directory when nothing else lives in it.
@@ -3161,7 +3277,6 @@ var AgentMCP = new function () {
   this.installSkills = async function () {
     let targets = await skillTargets();
     let results = [];
-    let manifest = await readManifest();
     for (let t of targets) {
       if (!t.parentExists) {
         results.push({ dir: t.dir, id: t.id, ok: false, error: "客户端目录不存在" });
@@ -3170,6 +3285,8 @@ var AgentMCP = new function () {
       let r = await installSkillOne(t);
       results.push(Object.assign({ id: t.id }, r));
       if (r.ok) {
+        // Re-read fresh manifest after removeSkillOne() inside installSkillOne() so updates never clobber
+        let manifest = await readManifest();
         manifest.entries[t.dir] = {
           id: t.id,
           mode: r.mode,
@@ -3177,9 +3294,9 @@ var AgentMCP = new function () {
           source: joinPath(bridgeDir(), "skill"),
           at: new Date().toISOString(),
         };
+        await writeManifest(manifest);
       }
     }
-    await writeManifest(manifest);
     return results;
   };
 
@@ -3255,20 +3372,22 @@ var AgentMCP = new function () {
     }
     let res = await runProcess(node, [bridge, "--url", baseUrl(), "--selftest"], 15000);
     out.ms = Date.now() - t0;
+    try {
+      let line = String((res && res.stdout) || "").trim().split("\n").filter(Boolean).pop();
+      if (line) {
+        let parsed = JSON.parse(line);
+        out.mcpOk = !!parsed.ok;
+        out.tools = parsed.tools || 0;
+        out.toolSet = parsed.toolSet || "";
+        out.error = parsed.error || null;
+        return out;
+      }
+    } catch (e) {}
     if (!res || res.code !== 0) {
       out.error = (res && (res.stderr || "").trim()) || "自检失败";
       return out;
     }
-    try {
-      let line = String(res.stdout || "").trim().split("\n").filter(Boolean).pop();
-      let parsed = JSON.parse(line);
-      out.mcpOk = !!parsed.ok;
-      out.tools = parsed.tools || 0;
-      out.toolSet = parsed.toolSet || "";
-      out.error = parsed.error || null;
-    } catch (e) {
-      out.error = "自检输出无法解析：" + String((e && e.message) || e);
-    }
+    out.error = "自检输出无法解析";
     return out;
   };
 
@@ -3311,6 +3430,7 @@ var AgentMCP = new function () {
           pathname: options.pathname,
           pathParams: options.pathParams || {},
           params: options.searchParams,
+          headers: options.headers || {},
           data: options.data,
         };
         let result = await handler(ctx);
@@ -3415,7 +3535,10 @@ var AgentMCP = new function () {
     let tag = (ctx.params.get("tag") || "").trim() || null;
     let itemType = (ctx.params.get("itemType") || ctx.params.get("item_type") || "").trim() || null;
     let collection = (ctx.params.get("collection") || "").trim() || null;
-    if (!q && !tag && !itemType && !collection) {
+    let unfiledOnly = boolParam(ctx.params.get("unfiled")) || collection === "unfiled";
+    let rootOnly = collection === "root";
+    if (unfiledOnly || rootOnly) collection = "";
+    if (!q && !tag && !itemType && !collection && !unfiledOnly && !rootOnly) {
       throw new ABError(400, "bad_request", "Missing 'q' or filter parameter ('tag', 'itemType', 'collection')");
     }
     let libParam = ctx.params.get("library") || "user";
@@ -3448,6 +3571,16 @@ var AgentMCP = new function () {
         allowedColIDs = recursive
           ? descendantCollectionIDs(libraryID, colTarget.id)
           : new Set([colTarget.id]);
+      }
+      if (!q && !tag && !itemType && !allowedColIDs && (unfiledOnly || rootOnly)) {
+        let libAll = await recentItems(libraryID, 100000, 0, unfiledOnly);
+        for (let it of libAll.items || []) {
+          if (!seen.has(it.id)) {
+            seen.add(it.id);
+            all.push(it.id);
+          }
+        }
+        continue;
       }
       if (!q && !tag && !itemType && allowedColIDs) {
         for (let cid of allowedColIDs) {
@@ -3519,6 +3652,7 @@ var AgentMCP = new function () {
         target = ancestors.get(target.parentItemID) || Zotero.Items.get(target.parentItemID);
       }
       if (target && target.isRegularItem() && !target.deleted && !seenItems.has(target.id)) {
+        if (unfiledOnly && target.getCollections && target.getCollections().length > 0) continue;
         seenItems.add(target.id);
         items.push(target);
       }
@@ -3588,21 +3722,13 @@ var AgentMCP = new function () {
     let doc = await readAgentZoteroJSON(cacheKey, "doc.json");
     let azLang = "简体中文";
     try {
-      azLang = String(Zotero.Prefs.get("extensions.agent-zotero.targetLang") || "简体中文").trim();
+      azLang = String(getAzPref("targetLang") || "简体中文").trim();
     } catch (e) {}
-    let azLow = azLang.toLowerCase();
-    let azIsZh = !azLow || /中文|汉语|汉文|zh|chinese|简体|繁體|繁体/.test(azLow);
-    let azKey = "zh";
-    if (!azIsZh) {
-      if (/^(?:en|eng|english|英文|英语)$/.test(azLow) || /\benglish\b/.test(azLow)) azKey = "en";
-      else if (/日本|日语|日文|japanese|\bja\b|\bjp\b/i.test(azLang)) azKey = "ja";
-      else if (/韩语|韩文|한국어|korean|\bko\b/i.test(azLang)) azKey = "ko";
-      else if (/法语|法文|fran[cç]ais|french|\bfr\b/i.test(azLang)) azKey = "fr";
-      else if (/德语|德文|deutsch|german|\bde\b/i.test(azLang)) azKey = "de";
-      else if (/西班牙|espa[nñ]ol|spanish|\bes\b/i.test(azLang)) azKey = "es";
-      else if (/俄语|俄文|русский|russian|\bru\b/i.test(azLang)) azKey = "ru";
-      else azKey = azLow.replace(/[^a-z0-9\u3400-\u9fff]+/g, "_").replace(/^_|_$/g, "") || "other";
-    }
+    let azIsZh = _LangUtils
+      ? _LangUtils.isTargetChineseLang(azLang)
+      : !azLang || /中文|汉语|汉文|zh|chinese|简体|繁體|繁体/i.test(azLang);
+    let trFile = _LangUtils ? _LangUtils.getTranslationsFilename(azLang) : "translations.json";
+    let glFile = _LangUtils ? _LangUtils.getGlossaryFilename(azLang) : "glossary.json";
     let azDocIsZh = false;
     if (doc && Array.isArray(doc.blocks)) {
       let s = "";
@@ -3611,15 +3737,23 @@ var AgentMCP = new function () {
         s += " " + String(b.text || "");
         if (s.length > 20000) break;
       }
-      let cjk = (s.match(/[\u3400-\u9fff]/g) || []).length;
-      let lat = (s.match(/[a-zA-Z]/g) || []).length;
-      azDocIsZh = cjk >= 20 && cjk / Math.max(1, cjk + lat) >= 0.45;
+      if (_LangUtils) {
+        azDocIsZh = _LangUtils.isChineseText(s);
+      } else {
+        let cjk = (s.match(/[\u3400-\u9fff]/g) || []).length;
+        let lat = (s.match(/[a-zA-Z]/g) || []).length;
+        azDocIsZh = cjk >= 20 && cjk / Math.max(1, cjk + lat) >= 0.45;
+      }
     }
     let translations =
       azIsZh && azDocIsZh
         ? {}
-        : (await readAgentZoteroJSON(cacheKey, azKey === "zh" ? "translations.json" : `translations.${azKey}.json`)) || {};
-    let glossaryRaw = await readAgentZoteroJSON(cacheKey, azKey === "zh" ? "glossary.json" : `glossary.${azKey}.json`);
+        : (await readAgentZoteroJSON(cacheKey, trFile)) ||
+          (azIsZh ? null : await readAgentZoteroJSON(cacheKey, "translations.json")) ||
+          {};
+    let glossaryRaw =
+      (await readAgentZoteroJSON(cacheKey, glFile)) ||
+      (azIsZh ? null : await readAgentZoteroJSON(cacheKey, "glossary.json"));
     let glossary = Array.isArray(glossaryRaw) ? glossaryRaw : [];
     let sessionsRaw = await readAgentZoteroJSON(cacheKey, "chat-sessions.json");
     let chatSessions =
@@ -3679,8 +3813,9 @@ var AgentMCP = new function () {
   };
 
   const hCreateAnnotation = async (ctx) => {
-    let libraryID = await resolveLibrary(ctx.params.get("library") || "user");
-    let body = ctx.body || {};
+    let body = ctx.data || {};
+    let libraryID = await resolveLibrary(body.library || ctx.params.get("library") || "user");
+    requireEditable(libraryID);
     return await createPDFAnnotation({
       itemKey: ctx.pathParams.key,
       attachmentKey: body.attachmentKey || "",
@@ -4099,7 +4234,7 @@ var AgentMCP = new function () {
     let ids = [];
     for (let c of data.collections.slice(0, 200)) {
       let col = await resolveCollectionKeyOrName(libraryID, String(c));
-      if (!seen.has(col.id)) {
+      if (col && !seen.has(col.id)) {
         seen.add(col.id);
         ids.push(col.id);
       }
@@ -4164,7 +4299,48 @@ var AgentMCP = new function () {
       if (parent.key === col.key) throw new ABError(400, "bad_request", "A collection cannot be its own parent");
       col.parentID = parent.id;
     }
+    // Prevent Zotero's collectionsView from yanking the user's view & companion panel to the new child collection
+    AgentMCP.lastCollectionCreateAt = Date.now();
+    try {
+      if (Zotero.AgentZotero && typeof Zotero.AgentZotero.suppressCollectionAutoSwitch === "function") {
+        Zotero.AgentZotero.suppressCollectionAutoSwitch(3000);
+      }
+    } catch (e) {}
+    let prevWin = null;
+    let prevSelectedRow = null;
+    let prevSelectedColID = null;
+    try {
+      prevWin = Zotero.getMainWindow ? Zotero.getMainWindow() : null;
+      const cv = prevWin && prevWin.ZoteroPane && prevWin.ZoteroPane.collectionsView;
+      if (cv && typeof cv.getSelectedCollection === "function") {
+        const sc = cv.getSelectedCollection();
+        prevSelectedColID = sc ? sc.id : null;
+      }
+      if (cv && cv.selectedTreeRow && cv.selectedTreeRow.id) {
+        prevSelectedRow = cv.selectedTreeRow.id;
+      }
+    } catch (e) {}
     await col.saveTx();
+    AgentMCP.lastCollectionCreateAt = Date.now();
+    try {
+      if (prevWin && prevSelectedColID && prevWin.ZoteroPane && prevWin.ZoteroPane.collectionsView) {
+        const cv = prevWin.ZoteroPane.collectionsView;
+        const restoreSelection = () => {
+          try {
+            const cur = typeof cv.getSelectedCollection === "function" ? cv.getSelectedCollection() : null;
+            if (cur && cur.id === col.id && prevSelectedRow && typeof cv.selectItemByID === "function") {
+              cv.selectItemByID(prevSelectedRow);
+            } else if (cur && cur.id === col.id && prevWin.ZoteroPane.setSelectedCollection) {
+              prevWin.ZoteroPane.setSelectedCollection(prevSelectedColID);
+            }
+          } catch (_) {}
+        };
+        if (typeof setTimeout === "function") {
+          setTimeout(restoreSelection, 120);
+          setTimeout(restoreSelection, 400);
+        }
+      }
+    } catch (e) {}
     return { created: true, key: col.key, name: col.name, parentKey: parent ? parent.key : null, libraryID };
   };
 
@@ -4185,16 +4361,30 @@ var AgentMCP = new function () {
       } else {
         let parent = await resolveCollectionKeyOrName(libraryID, String(rawParent));
         if (parent.key === col.key) throw new ABError(400, "bad_request", "A collection cannot be its own parent");
+        // Reject moving a collection under any of its own descendants (prevents cycles)
+        let cursor = parent;
+        let seen = new Set([col.id]);
+        while (cursor) {
+          if (seen.has(cursor.id)) {
+            throw new ABError(400, "bad_request", "A collection cannot be moved inside its own descendant");
+          }
+          seen.add(cursor.id);
+          cursor = cursor.parentID ? Zotero.Collections.get(cursor.parentID) : null;
+        }
         col.parentID = parent.id;
       }
     }
     let restoring = false;
+    let wantedDeleted = null;
     if (data.deleted !== undefined) {
-      let wanted = boolParam(data.deleted);
-      col.deleted = wanted;
+      wantedDeleted = boolParam(data.deleted);
+      if (wantedDeleted && !col.deleted) {
+        confirmIfCompanion(ctx, "确认删除集合", `伴读 CLI 请求删除集合「${col.name}」，是否继续？`);
+      }
+      col.deleted = wantedDeleted;
       // Zotero's Collection.deleted getter still returns the pre-change value
       // until the object is reloaded, so read the requested value, not col.deleted.
-      restoring = !wanted;
+      restoring = !wantedDeleted;
     }
     try {
       await col.saveTx();
@@ -4237,7 +4427,13 @@ var AgentMCP = new function () {
     } catch (e) {
       throw new ABError(400, "bad_request", `Could not update collection: ${e && e.message ? e.message : e}`);
     }
-    return { key: col.key, name: col.name, parentKey: col.parentKey || null, deleted: !!col.deleted, libraryID };
+    return {
+      key: col.key,
+      name: col.name,
+      parentKey: col.parentKey || null,
+      deleted: wantedDeleted !== null ? wantedDeleted : !!col.deleted,
+      libraryID,
+    };
   };
 
   const hDeleteCollection = async (ctx) => {
@@ -4250,6 +4446,11 @@ var AgentMCP = new function () {
     // Never truthy-coerce: the string "false" would become true and erase the
     // collection. boolParam accepts only true/"true"/"1"/1.
     let permanent = boolParam(data.permanent);
+    confirmIfCompanion(
+      ctx,
+      permanent ? "确认永久删除集合" : "确认删除集合",
+      `伴读 CLI 请求${permanent ? "永久删除" : "删除"}集合「${col.name}」(${col.key})，是否继续？`
+    );
     try {
       if (permanent) {
         await col.eraseTx(); // member items are only unfiled, never deleted
@@ -4260,7 +4461,7 @@ var AgentMCP = new function () {
     } catch (e) {
       throw new ABError(400, "bad_request", `Could not delete collection: ${e && e.message ? e.message : e}`);
     }
-    return { key: col.key, deleted: !!col.deleted, permanent, libraryID };
+    return { key: col.key, deleted: true, permanent, libraryID };
   };
 
   const hSearchCollections = async (ctx) => {
@@ -4274,7 +4475,9 @@ var AgentMCP = new function () {
     function pathOf(c) {
       let parts = [];
       let cur = c;
-      while (cur) {
+      let visited = new Set();
+      while (cur && !visited.has(cur.id)) {
+        visited.add(cur.id);
         parts.unshift(cur.name);
         cur = cur.parentID ? byID.get(cur.parentID) : null;
       }
@@ -4312,9 +4515,16 @@ var AgentMCP = new function () {
       };
     }
     // accept an 8-char key, exact collection name, or 'Parent / Child' path
-    let col = /^[A-Z0-9]{8}$/.test(rawKey)
-      ? await findCollection(libraryID, rawKey)
-      : await resolveCollectionKeyOrName(libraryID, rawKey);
+    let col = null;
+    if (/^[A-Z0-9]{8}$/.test(rawKey)) {
+      try {
+        col = await findCollection(libraryID, rawKey);
+      } catch (e) {
+        col = await resolveCollectionKeyOrName(libraryID, rawKey);
+      }
+    } else {
+      col = await resolveCollectionKeyOrName(libraryID, rawKey);
+    }
     await ensureLoaded(col);
     let items;
     if (recursive) {
@@ -4389,7 +4599,11 @@ var AgentMCP = new function () {
       item.setNote(String(data.note).slice(0, MAX_NOTE_CHARS));
     }
     if (data.deleted !== undefined) {
-      item.deleted = boolParam(data.deleted);
+      const nextDel = boolParam(data.deleted);
+      if (nextDel && !item.deleted) {
+        confirmIfCompanion(ctx, "确认移入回收站", `伴读 CLI 请求将条目「${item.getField("title") || item.key}」移入回收站，是否继续？`);
+      }
+      item.deleted = nextDel;
     }
     try {
       await item.saveTx();
@@ -4399,6 +4613,30 @@ var AgentMCP = new function () {
     return { key: item.key, itemType: typeName(item), version: item.version, deleted: !!item.deleted, skippedFields, libraryID };
   };
 
+  function confirmIfCompanion(ctx, title, detail) {
+    let hdr = "";
+    try {
+      const h = ctx && ctx.headers;
+      if (h && typeof h.get === "function") {
+        hdr = String(h.get("x-zotero-agent-confirm") || "");
+      } else if (h && typeof h === "object") {
+        const matchKey = Object.keys(h).find((k) => k.toLowerCase() === "x-zotero-agent-confirm");
+        hdr = matchKey ? String(h[matchKey] || "") : "";
+      }
+    } catch (e) {}
+    if (hdr.toLowerCase() !== "companion") return;
+    try {
+      const win = Zotero.getMainWindow ? Zotero.getMainWindow() : null;
+      const ok = Services.prompt.confirm(win, title || "确认删除操作", detail || "是否允许伴读 CLI 执行删除操作？");
+      if (!ok) {
+        throw new ABError(403, "user_cancelled", "用户在 Zotero 中取消了本次删除操作");
+      }
+    } catch (e) {
+      if (e instanceof ABError) throw e;
+      throw new ABError(403, "user_cancelled", "无法弹出确认窗口，已拒绝破坏性操作");
+    }
+  }
+
   const hDeleteItem = async (ctx) => {
     if (ctx.method !== "POST") throw new ABError(400, "bad_request", "POST JSON {permanent?, library?}");
     let data = ctx.data || {};
@@ -4407,6 +4645,11 @@ var AgentMCP = new function () {
     // includeTrashed: already-trashed items can be deleted permanently from the trash
     let item = await findItem(libraryID, ctx.pathParams.key, { includeTrashed: true });
     let permanent = boolParam(data.permanent);
+    confirmIfCompanion(
+      ctx,
+      permanent ? "确认永久删除条目" : "确认移入回收站",
+      `伴读 CLI 请求${permanent ? "永久删除" : "删除"}条目「${item.getField ? item.getField("title") || item.key : item.key}」(${item.key})，是否继续？`
+    );
     if (permanent) {
       await item.eraseTx();
     } else {
@@ -4527,6 +4770,14 @@ var AgentMCP = new function () {
       throw new ABError(400, "bad_request", "'tags' must be a non-empty array of tag names");
     }
     let names = data.tags.slice(0, 200).map((t) => String(t || "").trim()).filter(Boolean);
+    if (!names.length) {
+      return { deleted: 0, requested: 0, tags: [], libraryID };
+    }
+    confirmIfCompanion(
+      ctx,
+      "确认整库删除标签",
+      `伴读 CLI 请求从库中删除 ${names.length} 个标签：${names.slice(0, 8).join("、")}${names.length > 8 ? "…" : ""}，是否继续？`
+    );
     let tagIDs = names.map((n) => Zotero.Tags.getID(n)).filter((id) => !!id);
     let purged = 0;
     if (tagIDs.length) {
@@ -4629,6 +4880,7 @@ var AgentMCP = new function () {
     requireEditable(libraryID);
     let s = Zotero.Searches.getByLibraryAndKey(libraryID, ctx.pathParams.key);
     if (!s || s.deleted) throw new ABError(404, "not_found", `No saved search '${ctx.pathParams.key}' in library ${libraryID}`);
+    confirmIfCompanion(ctx, "确认永久删除保存的检索", `伴读 CLI 请求永久删除保存的检索「${s.name || ctx.pathParams.key}」，是否继续？`);
     await s.eraseTx();
     return { key: ctx.pathParams.key, deleted: true, libraryID };
   };
@@ -4749,7 +5001,7 @@ var AgentMCP = new function () {
     { path: "/zotero-agent-mcp/items/trash", scope: "read", handler: hTrash },
     { path: "/zotero-agent-mcp/item/:key", scope: "read", handler: hItem },
     { path: "/zotero-agent-mcp/item/:key/fulltext", scope: "fulltext", handler: hFulltext },
-    { path: "/zotero-agent-mcp/item/:key/fulltext/set", scope: "fulltext", handler: hSetFulltext, methods: ["POST"] },
+    { path: "/zotero-agent-mcp/item/:key/fulltext/set", scope: "write", handler: hSetFulltext, methods: ["POST"] },
     { path: "/zotero-agent-mcp/item/:key/annotations", scope: { GET: "annotations", POST: "write" }, handler: hAnnotationsDispatch, methods: ["GET", "POST"] },
     { path: "/zotero-agent-mcp/item/:key/children", scope: "read", handler: hChildren },
     { path: "/zotero-agent-mcp/item/:key/companion", scope: "read", handler: hCompanion },
@@ -4790,6 +5042,7 @@ var AgentMCP = new function () {
     this._skillSource = skillSource;
     this._clientsSource = clientsSource;
     Zotero.AgentMCP = AgentMCP; // expose for prefs.js and debugging
+    mineruShuttingDown = false;
 
     seedDefaults();
 
@@ -4815,20 +5068,17 @@ var AgentMCP = new function () {
       Zotero.logError(e);
     }
 
-    // Deferred maintenance: optional legacy migration, file
-    // release, client config sync, daily audit rotation. Nothing here is needed to answer a request.
+    // Deferred maintenance: optional legacy migration, file release, daily audit rotation.
+    // Client config sync runs afterward without blocking HTTP requests on multi-MB JSON files.
     readyPromise = (async () => {
       try {
         await migrateOldBranding();
         await restoreMineruToken();
         await releaseBridgeFiles();
-        await AgentMCP.autoSyncClients();
         await maybeRotateAudit();
-        // Clear any error note from a previous launch.
         await IOUtils.remove(dataFilePath("startup-error.txt"), { ignoreAbsent: true }).catch(() => {});
       } catch (e) {
         Zotero.logError(e);
-        // Surfaced in 高级设置 and handy when a user reports "setup did nothing".
         try {
           await IOUtils.writeUTF8(
             dataFilePath("startup-error.txt"),
@@ -4842,12 +5092,27 @@ var AgentMCP = new function () {
         `AgentMCP ready in ${AgentMCP.startupMs}ms (${ROUTES.length} endpoints in ${registeredMs}ms, ` +
           `bridge=${bridgeReleasedVersion || "-"})`
       );
+      // Sync external client configs asynchronously so /ping never stalls.
+      Promise.resolve()
+        .then(() => AgentMCP.autoSyncClients())
+        .catch((e) => Zotero.debug("AgentMCP: background autoSyncClients failed: " + e));
     })();
 
     Zotero.debug(`AgentMCP ${version}: ${ROUTES.length} endpoints registered on ${baseUrl()}/`);
   };
 
   this.shutdown = function () {
+    mineruShuttingDown = true;
+    readyPromise = null;
+    clientsCache = undefined;
+    nodePathCache = undefined;
+    homeDirCache = undefined;
+    if (typeof mineruSubmitting !== "undefined" && mineruSubmitting && typeof mineruSubmitting.clear === "function") {
+      mineruSubmitting.clear();
+    }
+    if (typeof mineruRunners !== "undefined" && mineruRunners && typeof mineruRunners.clear === "function") {
+      mineruRunners.clear();
+    }
     for (let path of registeredEndpoints) {
       delete Zotero.Server.Endpoints[path];
     }

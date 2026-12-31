@@ -151,6 +151,8 @@
         add(`${home}\\.grok\\bin`);
         add(`${home}\\.pi\\agent\\bin`);
         add(`${home}\\.kimi\\bin`);
+        add(`${home}\\.minimax-code\\bin`);
+        add(`${home}\\.minimax\\bin`);
         add(`${home}\\.amp\\bin`);
         add(`${home}\\.bun\\bin`);
         add(`${home}\\.deno\\bin`);
@@ -163,14 +165,19 @@
       if (progFilesX86) add(`${progFilesX86}\\nodejs`);
     } else {
       if (home) {
+        add(`${home}/.gemini/antigravity/bin`);
         add(`${home}/.npm-global/bin`);
         add(`${home}/.local/bin`);
+        add(`${home}/.opencode/bin`);
+        add(`${home}/.grok/bin`);
+        add(`${home}/.pi/agent/bin`);
         add(`${home}/.cargo/bin`);
         add(`${home}/.volta/bin`);
         add(`${home}/Library/pnpm`);
         add(`${home}/Library/pnpm/bin`);
-        add(`${home}/.opencode/bin`);
         add(`${home}/.kimi/bin`);
+        add(`${home}/.minimax-code/bin`);
+        add(`${home}/.minimax/bin`);
         add(`${home}/.amp/bin`);
         add(`${home}/.bun/bin`);
         add(`${home}/.deno/bin`);
@@ -233,9 +240,15 @@
       "PROCESSOR_ARCHITECTURE",
     ];
     if (envSvc) {
+      const seenEnvKeys = new Set();
       for (const k of keepKeys) {
+        const canonKey = win ? k.toUpperCase() : k;
+        if (seenEnvKeys.has(canonKey)) continue;
         const v = envSvc.get(k);
-        if (v) env[k] = v;
+        if (v) {
+          seenEnvKeys.add(canonKey);
+          env[k] = v;
+        }
       }
     }
     if (win) {
@@ -250,27 +263,46 @@
     env.NO_COLOR = "1";
     env.TERM = "dumb";
 
+    const ensureNoProxyLocal = () => {
+      const existingNoProxy = envSvc
+        ? String(envSvc.get("NO_PROXY") || envSvc.get("no_proxy") || "")
+        : String(env.NO_PROXY || env.no_proxy || "");
+      const parts = existingNoProxy
+        .split(",")
+        .map((x) => x.trim())
+        .filter(Boolean);
+      for (const local of ["127.0.0.1", "localhost", "::1"]) {
+        if (!parts.includes(local)) parts.push(local);
+      }
+      const noProxyVal = parts.join(",");
+      env.NO_PROXY = noProxyVal;
+      if (!win) env.no_proxy = noProxyVal;
+    };
+
     if (prefs.proxyUrl && String(prefs.proxyUrl).trim()) {
       const proxy = String(prefs.proxyUrl).trim();
       env.HTTP_PROXY = proxy;
       env.HTTPS_PROXY = proxy;
-      env.http_proxy = proxy;
-      env.https_proxy = proxy;
       env.ALL_PROXY = proxy;
-    } else if (prefs.useProxyFromEnv !== false && envSvc) {
-      for (const pk of [
-        "HTTP_PROXY",
-        "HTTPS_PROXY",
-        "http_proxy",
-        "https_proxy",
-        "ALL_PROXY",
-        "all_proxy",
-        "NO_PROXY",
-        "no_proxy",
-      ]) {
-        const v = envSvc.get(pk);
-        if (v) env[pk] = v;
+      if (!win) {
+        env.http_proxy = proxy;
+        env.https_proxy = proxy;
+        env.all_proxy = proxy;
       }
+      ensureNoProxyLocal();
+    } else if (prefs.useProxyFromEnv !== false && envSvc) {
+      const proxyKeys = win
+        ? ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"]
+        : ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"];
+      let hasProxy = false;
+      for (const pk of proxyKeys) {
+        const v = envSvc.get(pk);
+        if (v) {
+          env[pk] = v;
+          if (/proxy$/i.test(pk) && !/^no_proxy$/i.test(pk)) hasProxy = true;
+        }
+      }
+      if (hasProxy) ensureNoProxyLocal();
     }
     return env;
   }
@@ -352,6 +384,30 @@
       }
     }
 
+    // Prefer ZCode Desktop's bundled agent CLI (`zcode.cjs`) over `~/.local/bin/zcode`,
+    // which is a web-server wrapper (`zcode --web`) rather than the headless agent CLI.
+    if (/^zcode(?:\.exe)?$/i.test(raw)) {
+      const home = getHomeDir();
+      const zcodeCandidates = win
+        ? [
+            joinFsPath(getEnvVar("LOCALAPPDATA") || (home ? `${home}\\AppData\\Local` : ""), "Programs\\ZCode\\resources\\glm\\zcode.cjs"),
+            joinFsPath(getEnvVar("ProgramFiles") || "C:\\Program Files", "ZCode\\resources\\glm\\zcode.cjs"),
+            home ? joinFsPath(home, ".zcode\\runtime\\current\\agent\\zcode.cjs") : "",
+          ]
+        : [
+            "/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs",
+            home ? joinFsPath(home, "Applications/ZCode.app/Contents/Resources/glm/zcode.cjs") : "",
+            home ? joinFsPath(home, ".zcode/runtime/current/agent/zcode.cjs") : "",
+            "/opt/ZCode/resources/glm/zcode.cjs",
+          ];
+      for (const candidate of zcodeCandidates) {
+        if (!candidate) continue;
+        try {
+          if (await global.IOUtils.exists(candidate)) return candidate;
+        } catch (e) {}
+      }
+    }
+
     const dirs = getSearchPaths();
     const candidates = win && !/\.(exe|cmd|bat)$/i.test(raw)
       ? [`${raw}.exe`, `${raw}.cmd`, `${raw}.bat`]
@@ -392,7 +448,15 @@
   async function prepareLaunchSpec(commandPath, args = []) {
     const rawCmd = String(commandPath || "").trim();
     const rawArgs = Array.isArray(args) ? args.map(String) : [];
-    if (!isWindows() || !rawCmd) {
+    if (!rawCmd) {
+      return { command: rawCmd, args: rawArgs };
+    }
+    // Launch `.cjs` / `.mjs` / `.js` entrypoints (e.g. ZCode Desktop's `zcode.cjs`) via node.
+    if (/\.(?:c|m)?js$/i.test(rawCmd)) {
+      const nodeBin = (await resolveExecutable("node")) || (isWindows() ? "node.exe" : "node");
+      return { command: nodeBin, args: [isWindows() ? normalizeWinPath(rawCmd) : rawCmd, ...rawArgs] };
+    }
+    if (!isWindows()) {
       return { command: rawCmd, args: rawArgs };
     }
     const cmd = normalizeWinPath(rawCmd);
@@ -414,7 +478,7 @@
           }
         }
         // Pattern 2: "%_prog%" "%dp0%\node_modules\...\script.js" %*
-        const jsMatch = text.match(/"%_prog%"\s+"%dp0%[\\/]([^"]+?\.(?:c?m?js))"\s+%\*/i);
+        const jsMatch = text.match(/"%_prog%"\s+"%dp0%[\\/]([^"]+?\.(?:[cm]?js))"\s+%\*/i);
         if (jsMatch) {
           const targetJs = joinFsPath(dir, jsMatch[1]);
           if (await global.IOUtils.exists(targetJs)) {
@@ -445,7 +509,7 @@
         esc = false;
         continue;
       }
-      if (ch === "\\" && quote !== "'") {
+      if (ch === "\\" && quote !== "'" && !isWindows()) {
         esc = true;
         continue;
       }
@@ -520,12 +584,16 @@
   }
 
   function isAllowedZoteroAcpTool(toolText, mode) {
-    const t = String(toolText || "").toLowerCase();
-    if (!t.includes("zotero")) return false;
-    const m = normalizeMcpAccessMode(mode);
-    if (m === "full") return true;
-    if (m === "core") return !/(delete|manage_collection|saved_search)/.test(t);
-    return !/(delete|update|add|manage|saved_search)/.test(t);
+    const raw = String(toolText || "").trim().toLowerCase();
+    if (!raw) return false;
+    const allowed = new Set(getAllowedZoteroMcpTools(mode).map((t) => t.toLowerCase()));
+    const allowedShort = new Set(
+      getAllowedZoteroMcpTools(mode).map((t) => t.replace(/^mcp__zotero-agent__/, "").toLowerCase())
+    );
+    // Extract exact tool identifier tokens only (never substring match free-form query titles)
+    const tokens = raw.match(/(?:mcp__zotero-agent__)?zotero_[a-z_]+/g) || [];
+    if (!tokens.length) return false;
+    return tokens.every((tok) => allowed.has(tok) || allowedShort.has(tok));
   }
 
   const BASE_ZCODE_DISALLOWED_TOOLS = [
@@ -577,6 +645,8 @@
     dsh: ["", "off", "low", "medium", "high", "xhigh", "max"],
     grok: ["", "off", "low", "medium", "high", "xhigh", "max"],
     hermes: ["", "off", "minimal", "low", "medium", "high", "xhigh", "max"],
+    minimax: ["", "low", "medium", "high", "xhigh", "max"],
+    zcode: ["", "off", "low", "medium", "high", "xhigh", "max"],
   };
 
   function getThinkingOptions(backend, modelId = "", modelEfforts = null) {
@@ -841,9 +911,19 @@
     let source = "";
     const push = (id, label = "") => {
       const clean = String(id || "").trim();
-      if (!clean || seen.has(clean)) return;
+      if (!clean) return;
+      const cleanLabel = String(label || clean).trim();
+      if (seen.has(clean)) {
+        if (cleanLabel && cleanLabel !== clean) {
+          const existing = items.find((x) => x.id === clean);
+          if (existing && (!existing.label || existing.label === clean)) {
+            existing.label = cleanLabel;
+          }
+        }
+        return;
+      }
       seen.add(clean);
-      items.push({ id: clean, label: String(label || clean).trim() });
+      items.push({ id: clean, label: cleanLabel });
     };
 
     try {
@@ -894,9 +974,11 @@
       candidateFiles.push(joinFsPath(cfgDir, "models_cache.json"));
 
       const visited = new Set();
+      const normKey = (p) => (isWindows() ? normalizeWinPath(p).toLowerCase() : String(p || ""));
       for (const fp of candidateFiles) {
-        if (!fp || visited.has(fp)) continue;
-        visited.add(fp);
+        const vk = normKey(fp);
+        if (!fp || visited.has(vk)) continue;
+        visited.add(vk);
         const parsed = await readJsonFile(fp, false);
         if (!parsed) continue;
         const list = Array.isArray(parsed?.models) ? parsed.models : Array.isArray(parsed) ? parsed : [];
@@ -933,48 +1015,125 @@
     let source = "";
     const push = (id, label = "") => {
       const clean = String(id || "").trim();
-      if (!clean || seen.has(clean)) return;
+      if (!clean) return;
+      const cleanLabel = String(label || clean).trim();
+      if (seen.has(clean)) {
+        if (cleanLabel && cleanLabel !== clean) {
+          const existing = items.find((x) => x.id === clean);
+          if (existing && (!existing.label || existing.label === clean)) {
+            existing.label = cleanLabel;
+          }
+        }
+        return;
+      }
       seen.add(clean);
-      items.push({ id: clean, label: String(label || clean).trim() });
+      items.push({ id: clean, label: cleanLabel });
     };
 
     try {
       const home = getHomeDir();
-      const cfgDir = home ? joinFsPath(home, isWindows() ? ".zcode\\v2" : ".zcode/v2") : "";
-      if (!cfgDir || !global.IOUtils?.readUTF8 || !global.IOUtils?.exists) {
+      const v2Dir = home ? joinFsPath(home, isWindows() ? ".zcode\\v2" : ".zcode/v2") : "";
+      const cliDir = home ? joinFsPath(home, isWindows() ? ".zcode\\cli" : ".zcode/cli") : "";
+      if (!home || !global.IOUtils?.readUTF8 || !global.IOUtils?.exists) {
         return { items, boundModel, boundThinking, modelEfforts, source };
       }
 
-      const joinPath = (name) => joinFsPath(cfgDir, name);
+      const enabledByProviderId = new Map();
 
-      // 1. Read defaultModelSelection from provider_config.json first so active model leads
-      const pcfg = await readJsonFile(joinPath("provider_config.json"), false);
+      // 1. Read defaultModelSelection & providerConfigRules from v2/provider_config.json
+      const pcfg = await readJsonFile(joinFsPath(v2Dir, "provider_config.json"), false);
       if (pcfg && typeof pcfg === "object") {
+        const rules = pcfg?.config?.providerConfigRules?.providerRules;
+        if (Array.isArray(rules)) {
+          for (const rule of rules) {
+            if (rule && typeof rule === "object" && rule.providerId && typeof rule.enabled === "boolean") {
+              enabledByProviderId.set(String(rule.providerId).trim(), rule.enabled);
+            }
+          }
+        }
         const sel = pcfg?.config?.defaultModelSelection || pcfg?.defaultModelSelection;
         if (sel && sel.modelId) {
           boundModel = String(sel.modelId).trim();
           source = "~/.zcode/v2/provider_config.json";
           push(boundModel, boundModel);
-          const eff = normalizeEffortLevel(sel.thinking || sel.reasoningEffort || sel.effort || "");
+          const effRaw =
+            sel.options?.reasoningLevel ||
+            sel.options?.reasoningEffort ||
+            sel.options?.effort ||
+            sel.options?.thinking ||
+            sel.thinking ||
+            sel.reasoningLevel ||
+            sel.reasoningEffort ||
+            sel.effort ||
+            "";
+          const eff = normalizeEffortLevel(effRaw);
           if (eff) boundThinking = eff;
         }
       }
 
-      // 2. Read enabled providers and their models from config.json
-      const cfg = await readJsonFile(joinPath("config.json"), false);
+      // 2. Read enabled providers, models, and reasoning.levels from v2/config.json
+      const cfg = await readJsonFile(joinFsPath(v2Dir, "config.json"), false);
       if (cfg && typeof cfg === "object") {
         if (!source) source = "~/.zcode/v2/config.json";
         const providers = cfg?.provider && typeof cfg.provider === "object" ? cfg.provider : {};
-        for (const [, prov] of Object.entries(providers)) {
+        for (const [provKey, prov] of Object.entries(providers)) {
           if (!prov || typeof prov !== "object") continue;
-          if (prov.enabled === false || prov.systemDisabledReason) continue;
+          const bareKey = String(provKey).replace(/^builtin:/, "");
+          const ruleEnabled =
+            enabledByProviderId.has(provKey)
+              ? enabledByProviderId.get(provKey)
+              : enabledByProviderId.has(bareKey)
+                ? enabledByProviderId.get(bareKey)
+                : undefined;
+          if (prov.enabled === false || prov.systemDisabledReason || ruleEnabled === false) continue;
           const deleted = new Set(Array.isArray(prov?.zcode?.deletedModels) ? prov.zcode.deletedModels : []);
           const models = prov.models && typeof prov.models === "object" ? prov.models : {};
           for (const [modelId, meta] of Object.entries(models)) {
             if (!modelId || deleted.has(modelId)) continue;
             const label = (meta && typeof meta === "object" && meta.name) ? String(meta.name).trim() : modelId;
             push(modelId, label);
+            if (meta && typeof meta === "object" && meta.reasoning && typeof meta.reasoning === "object") {
+              if (Array.isArray(meta.reasoning.levels) && meta.reasoning.levels.length) {
+                recordModelEfforts(modelEfforts, modelId, meta.reasoning.levels);
+              }
+              if (modelId === boundModel && !boundThinking && meta.reasoning.defaultLevel) {
+                boundThinking = normalizeEffortLevel(meta.reasoning.defaultLevel);
+              }
+            }
           }
+        }
+      }
+
+      // 3. Fallback to standalone CLI config (~/.zcode/cli/config.json) when v2 is absent/empty
+      if (!boundModel || !items.length) {
+        const cliCfg = await readJsonFile(joinFsPath(cliDir, "config.json"), false);
+        if (cliCfg && typeof cliCfg === "object") {
+          if (!source) source = "~/.zcode/cli/config.json";
+          if (!boundModel && cliCfg?.model?.main && typeof cliCfg.model.main === "string") {
+            boundModel = cliCfg.model.main.trim();
+            push(boundModel, boundModel);
+          }
+          const providers = cliCfg?.provider && typeof cliCfg.provider === "object" ? cliCfg.provider : {};
+          for (const [provKey, prov] of Object.entries(providers)) {
+            if (!prov || typeof prov !== "object") continue;
+            if (prov.enabled === false) continue;
+            const models = prov.models && typeof prov.models === "object" ? prov.models : {};
+            for (const [modelId, meta] of Object.entries(models)) {
+              if (!modelId) continue;
+              const fullId = `${provKey}/${modelId}`;
+              const label = (meta && typeof meta === "object" && meta.name) ? String(meta.name).trim() : modelId;
+              push(fullId, label);
+            }
+          }
+        }
+      }
+
+      // Ensure boundModel label is populated from discovered metadata & keep it first
+      if (boundModel) {
+        const hitIdx = items.findIndex((x) => x.id === boundModel);
+        if (hitIdx > 0) {
+          const [hit] = items.splice(hitIdx, 1);
+          items.unshift(hit);
         }
       }
     } catch (e) {}
@@ -1252,9 +1411,19 @@
     let source = "";
     const push = (id, label = "") => {
       const clean = String(id || "").trim();
-      if (!clean || seen.has(clean)) return;
+      if (!clean) return;
+      const cleanLabel = String(label || clean).trim();
+      if (seen.has(clean)) {
+        if (cleanLabel && cleanLabel !== clean) {
+          const existing = items.find((x) => x.id === clean);
+          if (existing && (!existing.label || existing.label === clean)) {
+            existing.label = cleanLabel;
+          }
+        }
+        return;
+      }
       seen.add(clean);
-      items.push({ id: clean, label: String(label || clean).trim() });
+      items.push({ id: clean, label: cleanLabel });
     };
     try {
       const home = getHomeDir();
@@ -1484,9 +1653,19 @@
     let source = "";
     const push = (id, label = "") => {
       const clean = String(id || "").trim();
-      if (!clean || seen.has(clean)) return;
+      if (!clean) return;
+      const cleanLabel = String(label || clean).trim();
+      if (seen.has(clean)) {
+        if (cleanLabel && cleanLabel !== clean) {
+          const existing = items.find((x) => x.id === clean);
+          if (existing && (!existing.label || existing.label === clean)) {
+            existing.label = cleanLabel;
+          }
+        }
+        return;
+      }
       seen.add(clean);
-      items.push({ id: clean, label: String(label || clean).trim() });
+      items.push({ id: clean, label: cleanLabel });
     };
     try {
       const home = getHomeDir();
@@ -1584,9 +1763,19 @@
     let source = "";
     const push = (id, label = "") => {
       const clean = String(id || "").trim();
-      if (!clean || seen.has(clean)) return;
+      if (!clean) return;
+      const cleanLabel = String(label || clean).trim();
+      if (seen.has(clean)) {
+        if (cleanLabel && cleanLabel !== clean) {
+          const existing = items.find((x) => x.id === clean);
+          if (existing && (!existing.label || existing.label === clean)) {
+            existing.label = cleanLabel;
+          }
+        }
+        return;
+      }
       seen.add(clean);
-      items.push({ id: clean, label: String(label || clean).trim() });
+      items.push({ id: clean, label: cleanLabel });
     };
     try {
       const home = getHomeDir();
@@ -1716,6 +1905,228 @@
     return { items, boundModel, boundThinking, modelEfforts, source };
   }
 
+  async function readMinimaxSettingsInfo() {
+    const items = [];
+    const seen = new Set();
+    const modelEfforts = {};
+    let boundModel = "";
+    let boundThinking = "";
+    let source = "";
+    const pushItem = (id, label) => {
+      const cleanId = String(id || "").trim();
+      const cleanLabel = String(label || cleanId).trim();
+      if (!cleanId) return;
+      if (seen.has(cleanId)) {
+        const prev = items.find((x) => x.id === cleanId);
+        if (prev && prev.label === cleanId && cleanLabel && cleanLabel !== cleanId) {
+          prev.label = cleanLabel;
+        }
+        return;
+      }
+      seen.add(cleanId);
+      items.push({ id: cleanId, label: cleanLabel });
+    };
+    const parseInlineList = (raw) =>
+      String(raw || "")
+        .replace(/^\[|\]$/g, "")
+        .split(",")
+        .map((s) => s.trim().replace(/^["']|["']$/g, ""))
+        .filter(Boolean);
+    const unquote = (raw) =>
+      String(raw || "")
+        .trim()
+        .replace(/\s+#.*$/, "")
+        .replace(/^["']|["']$/g, "")
+        .trim();
+    try {
+      const home = getHomeDir();
+      if (!home || !global.IOUtils?.exists || !global.IOUtils?.readUTF8) {
+        return { items, boundModel, boundThinking, modelEfforts, source };
+      }
+      const fp = joinFsPath(home, isWindows() ? ".minimax\\config.yaml" : ".minimax/config.yaml");
+      if (!(await global.IOUtils.exists(fp))) {
+        return { items, boundModel, boundThinking, modelEfforts, source };
+      }
+      source = "~/.minimax/config.yaml";
+      const text = await global.IOUtils.readUTF8(fp);
+
+      const providers = {}; // fullProviderKey -> { enabled: boolean, models: Map<modelId, { label, efforts, defaultEffort }> }
+      let section = ""; // "provider" | "custom_provider" | ""
+      let curProv = "";
+      let provSub = ""; // "models" | ""
+      let curModel = "";
+      let inThinking = false;
+      let inEffortList = false;
+      let modelIndent = -1;
+      let thinkingIndent = -1;
+      let effortIndent = -1;
+
+      const ensureProv = (key) => {
+        if (!providers[key]) providers[key] = { enabled: true, models: new Map() };
+        return providers[key];
+      };
+
+      for (const rawLine of String(text || "").split(/\r?\n/)) {
+        if (!rawLine.trim() || rawLine.trim().startsWith("#")) continue;
+        const indent = rawLine.match(/^\s*/)[0].length;
+        const trimmed = rawLine.trim();
+
+        if (inEffortList) {
+          if (indent > effortIndent && trimmed.startsWith("-")) {
+            const val = unquote(trimmed.slice(1));
+            const entry = curProv && curModel ? providers[curProv]?.models.get(curModel) : null;
+            if (entry && val && val !== "default") entry.efforts.push(val);
+            continue;
+          }
+          if (indent <= effortIndent) {
+            inEffortList = false;
+          }
+        }
+
+        if (indent === 0) {
+          curProv = "";
+          provSub = "";
+          curModel = "";
+          inThinking = false;
+          inEffortList = false;
+          modelIndent = -1;
+          thinkingIndent = -1;
+          if (/^provider:\s*(?:#.*)?$/.test(trimmed)) {
+            section = "provider";
+          } else if (/^custom_provider:\s*(?:#.*)?$/.test(trimmed)) {
+            section = "custom_provider";
+          } else {
+            section = "";
+            const dm = trimmed.match(/^defaultModel:\s*(.+)$/);
+            if (dm) {
+              boundModel = unquote(dm[1]);
+            }
+          }
+          continue;
+        }
+
+        if (section !== "provider" && section !== "custom_provider") continue;
+
+        if (indent === 2) {
+          const pm = trimmed.match(/^([^:#]+):\s*(?:#.*)?$/);
+          if (pm) {
+            const pName = unquote(pm[1]);
+            curProv = section === "custom_provider" ? `custom_provider:${pName}` : pName;
+            ensureProv(curProv);
+            provSub = "";
+            curModel = "";
+            inThinking = false;
+            modelIndent = -1;
+            thinkingIndent = -1;
+          }
+          continue;
+        }
+
+        if (!curProv) continue;
+        const provObj = providers[curProv];
+
+        if (indent === 4) {
+          curModel = "";
+          inThinking = false;
+          modelIndent = -1;
+          thinkingIndent = -1;
+          if (/^models:\s*(?:#.*)?$/.test(trimmed)) {
+            provSub = "models";
+          } else {
+            provSub = "";
+            const em = trimmed.match(/^enabled:\s*(.+)$/);
+            if (em && unquote(em[1]).toLowerCase() === "false") {
+              provObj.enabled = false;
+            }
+          }
+          continue;
+        }
+
+        if (provSub !== "models") continue;
+
+        if (modelIndent === -1 || indent === modelIndent) {
+          const mm = trimmed.match(/^([^:]+):\s*(?:#.*)?$/);
+          if (mm && !trimmed.startsWith("-")) {
+            modelIndent = indent;
+            curModel = unquote(mm[1]);
+            inThinking = false;
+            thinkingIndent = -1;
+            if (!provObj.models.has(curModel)) {
+              provObj.models.set(curModel, { label: curModel, efforts: [], defaultEffort: "" });
+            }
+          }
+          continue;
+        }
+
+        if (!curModel || indent < modelIndent) continue;
+        const entry = provObj.models.get(curModel);
+        if (!entry) continue;
+
+        if (inThinking && indent <= thinkingIndent) {
+          inThinking = false;
+          thinkingIndent = -1;
+        }
+
+        if (!inThinking) {
+          const nm = trimmed.match(/^name:\s*(.+)$/);
+          if (nm) {
+            entry.label = unquote(nm[1]) || curModel;
+            continue;
+          }
+          if (/^thinking:\s*(?:#.*)?$/.test(trimmed)) {
+            inThinking = true;
+            thinkingIndent = indent;
+            continue;
+          }
+        } else {
+          const eom = trimmed.match(/^effortOptions:\s*(.*)$/);
+          if (eom) {
+            const rest = eom[1].trim();
+            if (rest.startsWith("[")) {
+              for (const v of parseInlineList(rest)) {
+                if (v && v !== "default") entry.efforts.push(v);
+              }
+            } else {
+              inEffortList = true;
+              effortIndent = indent;
+            }
+            continue;
+          }
+          const dem = trimmed.match(/^defaultEffort:\s*(.+)$/);
+          if (dem) {
+            const dv = unquote(dem[1]);
+            if (dv && dv !== "default") entry.defaultEffort = dv;
+          }
+        }
+      }
+
+      for (const [provKey, provObj] of Object.entries(providers)) {
+        if (!provObj.enabled) continue;
+        for (const [modelId, entry] of provObj.models.entries()) {
+          const fullId = `${provKey}/${modelId}`;
+          pushItem(fullId, entry.label || modelId);
+          if (entry.efforts.length) {
+            recordModelEfforts(modelEfforts, fullId, entry.efforts);
+          }
+          if (fullId === boundModel && !boundThinking && entry.defaultEffort) {
+            boundThinking = normalizeEffortLevel(entry.defaultEffort);
+          }
+        }
+      }
+
+      if (boundModel) {
+        const hitIdx = items.findIndex((x) => x.id === boundModel);
+        if (hitIdx > 0) {
+          const [hit] = items.splice(hitIdx, 1);
+          items.unshift(hit);
+        } else if (hitIdx === -1) {
+          items.unshift({ id: boundModel, label: boundModel });
+        }
+      }
+    } catch (e) {}
+    return { items, boundModel, boundThinking, modelEfforts, source };
+  }
+
   async function readWorkbuddySettingsInfo() {
     const items = [];
     const modelEfforts = {};
@@ -1765,6 +2176,7 @@
     else if (id === "opencode") info = await readOpencodeSettingsInfo();
     else if (id === "hermes") info = await readHermesSettingsInfo();
     else if (id === "agy") info = await readAgySettingsInfo();
+    else if (id === "minimax") info = await readMinimaxSettingsInfo();
     else if (id === "workbuddy") info = await readWorkbuddySettingsInfo();
 
     const mergedModels = info.items.slice();
@@ -1775,26 +2187,55 @@
     const modelEfforts = Object.assign({}, info.modelEfforts || {});
 
     // For CLI backends that also support live model enumeration via subprocess
-    if (id === "pi" || id === "omp" || id === "agy" || id === "opencode") {
+    if (!opts.skipSubprocess && (id === "pi" || id === "omp" || id === "agy" || id === "opencode")) {
       const cached = _cliModelCache.get(id);
       let cliModels = null;
       if (!forceRefresh && cached && Date.now() - cached.ts < CLI_MODEL_CACHE_TTL_MS && Array.isArray(cached.models)) {
         cliModels = cached.models;
+        if (cached.modelEfforts && typeof cached.modelEfforts === "object") {
+          for (const [mid, effs] of Object.entries(cached.modelEfforts)) {
+            if (Array.isArray(effs) && effs.length) recordModelEfforts(modelEfforts, mid, effs);
+          }
+        }
       } else {
         cliModels = [];
+        const cachedEfforts = {};
         try {
-          const bin = await resolveExecutable(id);
+          const presetCmd = (constants.CLI_PRESETS && constants.CLI_PRESETS[id] && constants.CLI_PRESETS[id].command) || id;
+          const bin = await resolveExecutable(presetCmd);
           if (bin) {
-            const args = id === "pi" || id === "omp" ? ["--list-models"] : ["models"];
+            const args = id === "pi" ? ["--list-models"] : ["models"];
             const res = await runRawProcess({ command: bin, args, timeoutMs: 12000 });
             if (res.exitCode === 0 || res.stdout.trim()) {
+              let ompSection = "";
               for (const raw of res.stdout.split(/\r?\n/)) {
                 const line = raw.trim();
                 if (!line) continue;
+                if (id === "omp") {
+                  const sec = line.match(/^(.+?)\s*\(\d+\)$/);
+                  if (sec) {
+                    ompSection = sec[1].trim();
+                    continue;
+                  }
+                  if (line.startsWith("│")) {
+                    const cells = line.split("│").map((c) => c.trim());
+                    const mid = cells[1] || "";
+                    const thinkingCol = cells[4] || "";
+                    if (!mid || mid.toLowerCase() === "model") continue;
+                    const label = ompSection ? `${mid} (${ompSection})` : mid;
+                    cliModels.push({ id: mid, label });
+                    if (thinkingCol && thinkingCol !== "-") {
+                      const effs = thinkingCol.split(",").map((s) => s.trim()).filter(Boolean);
+                      recordModelEfforts(modelEfforts, mid, effs);
+                      recordModelEfforts(cachedEfforts, mid, effs);
+                    }
+                  }
+                  continue;
+                }
                 if (/^(fetching|provider\s+model|---)/i.test(line)) continue;
                 let modelId = "";
                 let label = "";
-                if (id === "pi" || id === "omp") {
+                if (id === "pi") {
                   const cols = line.split(/\s+/);
                   if (cols.length >= 2 && cols[0] !== "provider") {
                     modelId = `${cols[0]}/${cols[1]}`;
@@ -1811,7 +2252,7 @@
               }
             }
             if (cliModels.length) {
-              _cliModelCache.set(id, { ts: Date.now(), models: cliModels });
+              _cliModelCache.set(id, { ts: Date.now(), models: cliModels, modelEfforts: cachedEfforts });
             }
           }
         } catch (e) {}
@@ -1914,6 +2355,11 @@
     if (backend === "pi" || backend === "omp") {
       return ["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(t) ? t : "";
     }
+    if (backend === "minimax") {
+      if (t === "off") return "";
+      if (t === "minimal") return "low";
+      return ["low", "medium", "high", "xhigh", "max"].includes(t) ? t : "";
+    }
     return "";
   }
 
@@ -1973,7 +2419,7 @@
       ];
       if (tmpOutputFile) args.push("-o", tmpOutputFile);
       if (model) args.push("-m", String(model).trim());
-      if (eff) args.push("--effort", eff);
+      if (eff) args.push("-c", `model_reasoning_effort="${eff}"`);
       args.push(...extra);
       args.push("-");
       return {
@@ -2111,6 +2557,31 @@
       };
     }
 
+    if (backend === "minimax") {
+      const args = [
+        "exec",
+        "--input",
+        "-",
+        "--input-format",
+        "text",
+        "--output-format",
+        "text",
+        "--permission",
+        "off",
+      ];
+      if (model) args.push("--model", String(model).trim());
+      if (eff) args.push("--effort", eff);
+      if (systemPrompt) args.push("--system-prompt", String(systemPrompt).trim());
+      args.push(...extra);
+      return {
+        command: commandPath,
+        args,
+        stdinText: prompt,
+        mode: "plain",
+        tmpOutputFile: null,
+      };
+    }
+
     // Other preset CLIs (installed via Zotero-Agent list): pass prompt via stdin
     if (backend !== "custom" && commandPath) {
       const args = [...extra];
@@ -2212,6 +2683,7 @@
     }
 
     if (obj.type === "result") {
+      state.completed = true;
       if (obj.is_error) {
         state.error = typeof obj.result === "string" ? obj.result : "Claude CLI returned an error.";
         return "";
@@ -2380,7 +2852,10 @@
       state.error = String(obj.error?.message || obj.error || obj.message || "OpenCode error");
     }
     if (obj.type === "step_finish") {
-      state.completed = true;
+      const reason = String((obj.part && obj.part.reason) || obj.reason || "").trim().toLowerCase();
+      if (!reason || reason === "stop" || reason === "end_turn" || !/tool/.test(reason)) {
+        state.completed = true;
+      }
     }
     return "";
   }
@@ -2626,6 +3101,25 @@
   }
 
   function parseStreamLine(mode, line, state) {
+    if (line && state && !state.sessionId) {
+      const t = line.trim();
+      if (t.startsWith("{")) {
+        try {
+          const meta = JSON.parse(t);
+          const sid =
+            meta.session_id ||
+            meta.sessionId ||
+            meta.thread_id ||
+            meta.threadId ||
+            (meta.payload && (meta.payload.session_id || meta.payload.sessionId || meta.payload.thread_id || meta.payload.threadId)) ||
+            (meta.session && meta.session.id) ||
+            "";
+          if (typeof sid === "string" && sid.trim()) {
+            state.sessionId = sid.trim();
+          }
+        } catch (e) {}
+      }
+    }
     if (mode === "claude-stream-json") return parseClaudeLine(line, state);
     if (mode === "codex-jsonl") return parseCodexLine(line, state);
     if (mode === "pi-json") return parsePiLine(line, state);
@@ -2801,6 +3295,11 @@
     onStatus = null,
   }) {
     const Subprocess = getSubprocess();
+    if (signal && signal.aborted) {
+      const err = new Error("已取消 CLI 调用");
+      err.name = "AbortError";
+      throw err;
+    }
     const launch = await prepareLaunchSpec(commandPath, Array.isArray(acpArgs) ? acpArgs : ["acp"]);
     const proc = await Subprocess.call({
       command: launch.command,
@@ -2816,7 +3315,7 @@
     let aborted = false;
     let timedOut = false;
     let sawDelta = false;
-    let acpInitFailed = false;
+    let initCompleted = false;
     let closed = false;
     let nextId = 1;
     let promptReqId = null;
@@ -2907,7 +3406,7 @@
         pending.delete(msg.id);
         if (msg.error) {
           const errMsg = extractConciseCliError(msg.error.message || JSON.stringify(msg.error));
-          entry.reject(new Error(errMsg || `OpenCode ACP ${entry.method} 失败`));
+          entry.reject(new Error(errMsg || `${backend} ACP ${entry.method} 失败`));
         } else {
           entry.resolve(msg.result);
         }
@@ -2980,7 +3479,7 @@
     }).then(() => {
       if (lineBuf.trim()) handleLine(lineBuf);
       if (pending.size > 0) {
-        rejectAllPending(new Error(extractConciseCliError(stderrText) || "OpenCode ACP 进程提前退出"));
+        rejectAllPending(new Error(extractConciseCliError(stderrText) || `${backend} ACP 进程提前退出`));
       }
     });
 
@@ -3045,6 +3544,7 @@
       }
 
       promptReqId = nextId;
+      initCompleted = true;
       const promptRes = await request("session/prompt", {
         sessionId,
         prompt: [{ type: "text", text: fullPrompt }],
@@ -3070,9 +3570,11 @@
         command: commandPath,
         exitCode: 0,
         stderr: stderrText.trim(),
+        sessionId: sessionId || "",
       };
     } catch (err) {
-      if (!sawDelta && !aborted && !timedOut) {
+      // Only fall back to headless when protocol initialization itself failed (never on 401/429/model errors)
+      if (!initCompleted && !sawDelta && !aborted && !timedOut) {
         err.acpInitFailed = true;
       }
       err.sawDelta = sawDelta;
@@ -3119,6 +3621,11 @@
   }) {
     const Subprocess = getSubprocess();
     const launch = await prepareLaunchSpec(commandPath, ["app-server"]);
+    if (signal && signal.aborted) {
+      const err = new Error("已取消 CLI 调用");
+      err.name = "AbortError";
+      throw err;
+    }
     const proc = await Subprocess.call({
       command: launch.command,
       arguments: launch.args,
@@ -3134,6 +3641,7 @@
     let aborted = false;
     let timedOut = false;
     let sawDelta = false;
+    let initCompleted = false;
     let closed = false;
     let nextId = 1;
     let text = "";
@@ -3346,6 +3854,7 @@
       });
 
       const eff = mapEffortForBackend("codex", thinking);
+      initCompleted = true;
       const turnParams = {
         threadId,
         input: [{ type: "text", text: fullPrompt }],
@@ -3371,9 +3880,11 @@
         command: commandPath,
         exitCode: 0,
         stderr: stderrText.trim(),
+        sessionId: threadId || "",
       };
     } catch (err) {
-      if (!sawDelta && !aborted && !timedOut) {
+      // Only fall back to codex exec when app-server handshake/thread init failed
+      if (!initCompleted && !sawDelta && !aborted && !timedOut) {
         err.appServerInitFailed = true;
       }
       err.sawDelta = sawDelta;
@@ -3395,6 +3906,190 @@
     }
   }
 
+  function resolveBackendCommand(backend, prefs) {
+    if (backend === "custom") {
+      return splitShellArgs(prefs.customTemplate || prefs.cliPath || "")[0];
+    }
+    if (prefs.cliPath && backend === prefs.cliBackend) {
+      return prefs.cliPath;
+    }
+    return (constants.CLI_PRESETS && constants.CLI_PRESETS[backend] && constants.CLI_PRESETS[backend].command) || backend;
+  }
+
+  function isSafeSessionToken(id) {
+    const s = String(id || "").trim();
+    if (!s || s.length < 6 || s.length > 200) return false;
+    if (s.includes("/") || s.includes("\\") || s.includes("..")) return false;
+    return /^[A-Za-z0-9._:-]+$/.test(s);
+  }
+
+  async function removePathQuietly(targetPath, recursive = true) {
+    try {
+      if (!targetPath || !global.IOUtils?.exists || !global.IOUtils?.remove) return false;
+      if (!(await global.IOUtils.exists(targetPath))) return false;
+      await global.IOUtils.remove(targetPath, recursive ? { recursive: true, ignoreAbsent: true } : { ignoreAbsent: true });
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  async function listChildrenQuietly(dirPath) {
+    try {
+      if (!dirPath || !global.IOUtils?.exists || !global.IOUtils?.getChildren) return [];
+      if (!(await global.IOUtils.exists(dirPath))) return [];
+      return (await global.IOUtils.getChildren(dirPath)) || [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  async function removeMatchingInDir(dirPath, needle, maxDepth = 2) {
+    let removed = 0;
+    const walk = async (cur, depth) => {
+      const children = await listChildrenQuietly(cur);
+      for (const child of children) {
+        const name = String(child || "").split(/[\\/]/).pop();
+        if (!name) continue;
+        if (name.includes(needle)) {
+          if (await removePathQuietly(child, true)) removed++;
+          continue;
+        }
+        if (depth < maxDepth) {
+          let isDir = false;
+          try {
+            const st = await global.IOUtils.stat(child);
+            isDir = Boolean(st && st.type === "directory");
+          } catch (e) {}
+          if (isDir) await walk(child, depth + 1);
+        }
+      }
+    };
+    await walk(dirPath, 0);
+    return removed;
+  }
+
+  async function cleanupCliSessions(records = []) {
+    const home = getHomeDir();
+    if (!home || !Array.isArray(records) || !records.length) return { removed: 0 };
+    const win = isWindows();
+    const joinRel = (rel) => joinFsPath(home, win ? rel.replace(/\//g, "\\") : rel);
+    let removed = 0;
+    const sessionIds = new Set();
+
+    for (const rec of records) {
+      if (!rec || typeof rec !== "object") continue;
+      const backend = String(rec.backend || "").trim().toLowerCase();
+      const rawId = String(rec.sessionId || "").trim();
+      if (!backend || !isSafeSessionToken(rawId)) continue;
+      sessionIds.add(rawId);
+
+      try {
+        if (backend === "zcode") {
+          const zId = rawId.startsWith("sess_") ? rawId : `sess_${rawId}`;
+          for (const sub of ["agents", "artifacts", "exec"]) {
+            if (await removePathQuietly(joinRel(`.zcode/cli/${sub}/${zId}`), true)) removed++;
+          }
+          if (await removePathQuietly(joinRel(`.zcode/cli/rollout/model-io-${zId}.jsonl`), false)) removed++;
+        } else if (backend === "grok") {
+          const gRoot = joinRel(".grok/sessions");
+          for (const wd of await listChildrenQuietly(gRoot)) {
+            if (!String(wd).includes("agent-zotero-cache")) continue;
+            removed += await removeMatchingInDir(wd, rawId, 1);
+          }
+        } else if (backend === "claude") {
+          const cRoot = joinRel(".claude/projects");
+          for (const wd of await listChildrenQuietly(cRoot)) {
+            if (!String(wd).includes("agent-zotero-cache")) continue;
+            removed += await removeMatchingInDir(wd, rawId, 1);
+          }
+        } else if (backend === "codex") {
+          removed += await removeMatchingInDir(joinRel(".codex/sessions"), rawId, 4);
+        } else if (backend === "pi") {
+          removed += await removeMatchingInDir(joinRel(".pi/agent/sessions"), rawId, 2);
+        } else if (backend === "omp") {
+          removed += await removeMatchingInDir(joinRel(".omp/agent/sessions"), rawId, 2);
+        } else if (backend === "minimax") {
+          const mmDirect = joinRel(`.minimax/sessions/${rawId}`);
+          if (await removePathQuietly(mmDirect, true)) removed++;
+          else removed += await removeMatchingInDir(joinRel(".minimax/sessions"), rawId, 1);
+        } else if (backend === "kimi") {
+          removed += await removeMatchingInDir(joinRel(".kimi-code/sessions"), rawId, 2);
+          removed += await removeMatchingInDir(joinRel(".kimi/sessions"), rawId, 2);
+        } else if (backend === "hermes") {
+          removed += await removeMatchingInDir(joinRel(".hermes/sessions"), rawId, 1);
+        } else if (backend === "dsh") {
+          removed += await removeMatchingInDir(joinRel(".dsh/storages/session_projcache/sessions"), rawId, 1);
+        }
+      } catch (e) {}
+    }
+
+    // Also remove matching Magpie gateway-conversations/<date>/<hash>/ dirs (never touch usage.jsonl)
+    if (sessionIds.size > 0 && global.IOUtils?.readUTF8) {
+      try {
+        const gcRoot = joinRel(".config/magpie/gateway-conversations");
+        const dateDirs = await listChildrenQuietly(gcRoot);
+        for (const dateDir of dateDirs) {
+          const convDirs = await listChildrenQuietly(dateDir);
+          for (const convDir of convDirs) {
+            const turnsPath = joinFsPath(convDir, "turns.jsonl");
+            try {
+              if (!(await global.IOUtils.exists(turnsPath))) continue;
+              const text = await global.IOUtils.readUTF8(turnsPath);
+              if (!text) continue;
+              const nlIdx = text.indexOf("\n");
+              const firstLine = nlIdx === -1 ? text : text.slice(0, nlIdx);
+              let hit = false;
+              try {
+                const parsed = JSON.parse(firstLine);
+                const sid = parsed && typeof parsed.session === "string" ? parsed.session.trim() : "";
+                if (sid && sessionIds.has(sid)) hit = true;
+              } catch (e) {
+                const m = firstLine.match(/"session"\s*:\s*"([^"]+)"/);
+                if (m && m[1] && sessionIds.has(m[1].trim())) hit = true;
+              }
+              if (hit && (await removePathQuietly(convDir, true))) {
+                removed++;
+              }
+            } catch (e) {}
+          }
+        }
+      } catch (e) {}
+    }
+
+    return { removed };
+  }
+
+  async function cleanupStaleTmpSessions(protectedIds = new Set()) {
+    const home = getHomeDir();
+    if (!home) return { removed: 0 };
+    const win = isWindows();
+    const joinRel = (rel) => joinFsPath(home, win ? rel.replace(/\//g, "\\") : rel);
+    const prot = protectedIds instanceof Set ? protectedIds : new Set(Array.isArray(protectedIds) ? protectedIds : []);
+    let removed = 0;
+
+    for (const rel of [".grok/sessions", ".claude/projects", ".pi/agent/sessions", ".omp/agent/sessions"]) {
+      const root = joinRel(rel);
+      for (const wd of await listChildrenQuietly(root)) {
+        const wdName = String(wd || "").split(/[\\/]/).pop();
+        if (!wdName || !wdName.includes("agent-zotero-cache") || !wdName.includes("_tmp")) continue;
+        for (const entry of await listChildrenQuietly(wd)) {
+          const name = String(entry || "").split(/[\\/]/).pop();
+          if (!name) continue;
+          let isProtected = false;
+          for (const pid of prot) {
+            if (pid && name.includes(pid)) {
+              isProtected = true;
+              break;
+            }
+          }
+          if (!isProtected && (await removePathQuietly(entry, true))) removed++;
+        }
+      }
+    }
+    return { removed };
+  }
+
   async function run({
     prompt,
     systemPrompt = "",
@@ -3409,13 +4104,16 @@
     enableMcp = false,
     mcpConfigPath = "",
     mcpAccessMode,
+    cleanupSession = false,
   }) {
+    if (signal && signal.aborted) {
+      const err = new Error("已取消 CLI 调用");
+      err.name = "AbortError";
+      throw err;
+    }
     const Subprocess = getSubprocess();
     const backend = backendOverride || prefs.cliBackend || "claude";
-    const configuredCmd =
-      backend === "custom"
-        ? splitShellArgs(prefs.customTemplate || prefs.cliPath || "")[0]
-        : (prefs.cliPath && backend === prefs.cliBackend ? prefs.cliPath : backend);
+    const configuredCmd = resolveBackendCommand(backend, prefs);
 
     const commandPath = await resolveExecutable(configuredCmd);
     if (!commandPath) {
@@ -3439,7 +4137,8 @@
     }
 
     let tmpPromptFile = null;
-    if ((backend === "zcode" || backend === "grok") && String(prompt || "").length + String(systemPrompt || "").length > 60000) {
+    const promptArgLimit = isWindows() ? 20000 : 60000;
+    if ((backend === "zcode" || backend === "grok") && String(prompt || "").length + String(systemPrompt || "").length > promptArgLimit) {
       try {
         const tmpDir = global.PathUtils.join(global.Zotero.Profile.dir, "agent-zotero-cache", "_tmp");
         await global.IOUtils.makeDirectory(tmpDir, { ignoreExisting: true, createAncestors: true });
@@ -3569,6 +4268,22 @@
     const timeoutMs =
       !Number.isFinite(rawTimeout) || rawTimeout <= 0 ? 0 : Math.max(15, rawTimeout) * 1000;
 
+    const finalizeResult = (out) => {
+      if (cleanupSession && out && out.sessionId) {
+        const rec = [{ backend: out.backend || backend, sessionId: out.sessionId }];
+        cleanupCliSessions(rec)
+          .then((r) => {
+            if (!r || !r.removed) {
+              global.setTimeout(() => {
+                cleanupCliSessions(rec).catch(() => {});
+              }, 1500);
+            }
+          })
+          .catch(() => {});
+      }
+      return out;
+    };
+
     // OpenCode `run --format json` buffers the entire reply until completion.
     // Prefer `opencode acp` (JSON-RPC 2.0 stdio) for true token-by-token streaming,
     // falling back to `opencode run` if ACP fails during startup before emitting text.
@@ -3577,21 +4292,23 @@
         ? `[系统要求]\n${systemPrompt.trim()}\n\n[任务内容]\n${String(prompt || "")}`
         : String(prompt || "");
       try {
-        return await runOpencodeAcp({
-          commandPath: resolvedCmd,
-          fullPrompt,
-          model: effectiveModel,
-          thinking: effectiveThinking,
-          enableMcp,
-          mcpConfigPath,
-          mcpAccessMode: effectiveMcpMode,
-          workdir,
-          env,
-          timeoutMs,
-          signal,
-          onDelta,
-          onStatus,
-        });
+        return finalizeResult(
+          await runOpencodeAcp({
+            commandPath: resolvedCmd,
+            fullPrompt,
+            model: effectiveModel,
+            thinking: effectiveThinking,
+            enableMcp,
+            mcpConfigPath,
+            mcpAccessMode: effectiveMcpMode,
+            workdir,
+            env,
+            timeoutMs,
+            signal,
+            onDelta,
+            onStatus,
+          }),
+        );
       } catch (acpErr) {
         if (!acpErr || !acpErr.acpInitFailed || acpErr.sawDelta || acpErr.aborted) {
           throw acpErr;
@@ -3620,26 +4337,28 @@
         modelConfigValue = JSON.stringify([defaultProvider, defaultModel]);
       }
       try {
-        return await runAcpClient({
-          backend: "dsh",
-          commandPath: resolvedCmd,
-          acpArgs,
-          fullPrompt,
-          model: effectiveModel,
-          modelConfigValue,
-          thinking: effectiveThinking,
-          effortConfigId: "reasoning_effort",
-          setPlanMode: false,
-          enableMcp,
-          mcpConfigPath,
-          mcpAccessMode: effectiveMcpMode,
-          workdir,
-          env,
-          timeoutMs,
-          signal,
-          onDelta,
-          onStatus,
-        });
+        return finalizeResult(
+          await runAcpClient({
+            backend: "dsh",
+            commandPath: resolvedCmd,
+            acpArgs,
+            fullPrompt,
+            model: effectiveModel,
+            modelConfigValue,
+            thinking: effectiveThinking,
+            effortConfigId: "reasoning_effort",
+            setPlanMode: false,
+            enableMcp,
+            mcpConfigPath,
+            mcpAccessMode: effectiveMcpMode,
+            workdir,
+            env,
+            timeoutMs,
+            signal,
+            onDelta,
+            onStatus,
+          }),
+        );
       } catch (acpErr) {
         if (!acpErr || !acpErr.acpInitFailed || acpErr.sawDelta || acpErr.aborted) {
           throw acpErr;
@@ -3656,18 +4375,20 @@
         ? `[系统要求]\n${systemPrompt.trim()}\n\n[任务内容]\n${String(prompt || "")}`
         : String(prompt || "");
       try {
-        return await runCodexAppServer({
-          commandPath: resolvedCmd,
-          fullPrompt,
-          model: effectiveModel,
-          thinking: effectiveThinking,
-          workdir,
-          env,
-          timeoutMs,
-          signal,
-          onDelta,
-          onStatus,
-        });
+        return finalizeResult(
+          await runCodexAppServer({
+            commandPath: resolvedCmd,
+            fullPrompt,
+            model: effectiveModel,
+            thinking: effectiveThinking,
+            workdir,
+            env,
+            timeoutMs,
+            signal,
+            onDelta,
+            onStatus,
+          }),
+        );
       } catch (asErr) {
         if (!asErr || !asErr.appServerInitFailed || asErr.sawDelta || asErr.aborted) {
           throw asErr;
@@ -3684,25 +4405,27 @@
           ? `[系统要求]\n${systemPrompt.trim()}\n\n[任务内容]\n${String(prompt || "")}`
           : String(prompt || "");
         try {
-          return await runAcpClient({
-            backend: "hermes",
-            commandPath: hermesAcpPath,
-            acpArgs: [],
-            fullPrompt,
-            model: effectiveModel,
-            thinking: effectiveThinking,
-            effortConfigId: "effort",
-            setPlanMode: false,
-            enableMcp,
-            mcpConfigPath,
-            mcpAccessMode: effectiveMcpMode,
-            workdir,
-            env,
-            timeoutMs,
-            signal,
-            onDelta,
-            onStatus,
-          });
+          return finalizeResult(
+            await runAcpClient({
+              backend: "hermes",
+              commandPath: hermesAcpPath,
+              acpArgs: [],
+              fullPrompt,
+              model: effectiveModel,
+              thinking: effectiveThinking,
+              effortConfigId: "effort",
+              setPlanMode: false,
+              enableMcp,
+              mcpConfigPath,
+              mcpAccessMode: effectiveMcpMode,
+              workdir,
+              env,
+              timeoutMs,
+              signal,
+              onDelta,
+              onStatus,
+            }),
+          );
         } catch (acpErr) {
           if (!acpErr || !acpErr.acpInitFailed || acpErr.sawDelta || acpErr.aborted) {
             throw acpErr;
@@ -3785,6 +4508,7 @@
         if (
           (state.completed || (spec.mode === "agy-stream-json" && state.error)) &&
           [
+            "claude-stream-json",
             "codex-jsonl",
             "agy-stream-json",
             "pi-json",
@@ -3852,7 +4576,7 @@
       if (state.error) {
         throw new Error(state.error);
       }
-      if (exitCode !== 0 && !state.text.trim()) {
+      if (exitCode !== 0 && (!state.text.trim() || !state.completed)) {
         const detail = extractConciseCliError(stderrText) || stderrText.trim().slice(0, 600) || codexAppServerErr;
         throw new Error(`CLI 退出异常（code ${exitCode}）${detail ? ": " + detail : ""}`);
       }
@@ -3865,13 +4589,15 @@
         }
         throw new Error("CLI 未返回正文（可能被工具权限或中断策略终止，请重试或切换 Agent）");
       }
-      return {
+      const out = {
         text: state.text.trim(),
         backend,
         command: resolvedCmd,
         exitCode,
         stderr: stderrText.trim(),
+        sessionId: state.sessionId || "",
       };
+      return finalizeResult(out);
     } finally {
       if (timer) global.clearTimeout(timer);
       if (completionKillTimer) {
@@ -3900,7 +4626,7 @@
     }
   }
 
-  async function runRawProcess({ command, args = [], workdir = null, timeoutMs = 120000 }) {
+  async function runRawProcess({ command, args = [], workdir = null, stdinText = "", timeoutMs = 120000 }) {
     const Subprocess = getSubprocess();
     const resolved = (await resolveExecutable(command)) || command;
     const launch = await prepareLaunchSpec(resolved, args);
@@ -3909,6 +4635,7 @@
       arguments: launch.args,
       environment: buildEnvironment({}),
       workdir,
+      stdin: stdinText ? "pipe" : undefined,
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -3925,6 +4652,7 @@
 
     try {
       await Promise.all([
+        stdinText && proc.stdin ? writeStdin(proc, stdinText) : Promise.resolve(),
         readStream(proc.stdout, (c) => (stdout += c)),
         readStream(proc.stderr, (c) => (stderr += c)),
       ]);
@@ -3984,6 +4712,7 @@
     readPiLikeSettingsInfo,
     readOpencodeSettingsInfo,
     readHermesSettingsInfo,
+    readMinimaxSettingsInfo,
     readWorkbuddySettingsInfo,
     runAcpClient,
     runOpencodeAcp,
@@ -3991,6 +4720,8 @@
     extractConciseCliError,
     detectCLIs,
     detectDesktopApps,
+    cleanupCliSessions,
+    cleanupStaleTmpSessions,
     run,
     runRawProcess,
   };

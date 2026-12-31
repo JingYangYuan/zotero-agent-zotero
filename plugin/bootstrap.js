@@ -15,6 +15,16 @@ var chromeHandle = null;
 var azStartedByUs = false;
 var azRootURI = "";
 
+const SHARED_FILES = [
+  "shared/platform.js",
+  "shared/prefs-store.js",
+  "shared/lang-utils.js",
+  "shared/mineru-store.js",
+  "shared/client-ids.js",
+  "shared/mineru-client.js",
+  "shared/prefs-ui.js",
+];
+
 const MCP_FILES = [
   "zotero-agent-mcp.js",
   "bridge-source.js",
@@ -30,6 +40,7 @@ const AZ_CORE_FILES = [
   "core/repair-rules.js",
   "core/mineru.js",
   "core/python-extractor-source.js",
+  "core/highlight-rects-source.js",
   "core/popup-css-source.js",
   "core/cli-runner.js",
   "core/pdf-parser.js",
@@ -93,16 +104,12 @@ function getSafeConsole() {
 
 function loadScript(url, target) {
   if (typeof Services.scriptloader.loadSubScriptWithOptions === "function") {
-    try {
-      Services.scriptloader.loadSubScriptWithOptions(url, {
-        target,
-        allowUnsafeURL: true,
-        ignoreCache: true,
-      });
-      return;
-    } catch (e) {
-      // Fallback below for older Zotero builds
-    }
+    Services.scriptloader.loadSubScriptWithOptions(url, {
+      target,
+      allowUnsafeURL: true,
+      ignoreCache: true,
+    });
+    return;
   }
   Services.scriptloader.loadSubScript(url, target);
 }
@@ -147,50 +154,12 @@ async function startup({ id, version, resourceURI, rootURI }, reason) {
     }
   })();
 
-  // 1. Start Zotero-Agent (AgentMCP) first so its preference pane registers first
-  const mcpCtx = {
-    Zotero,
-    Services,
-    Components: comp,
-    IOUtils: typeof IOUtils !== "undefined" ? IOUtils : null,
-    PathUtils: typeof PathUtils !== "undefined" ? PathUtils : null,
-    rootURI,
-    id,
-    version,
-  };
-  mcpCtx._globalThis = mcpCtx;
-
-  for (const file of MCP_FILES) {
-    loadScript(rootURI + file, mcpCtx);
-  }
-
-  AgentMCP = mcpCtx.AgentMCP;
-  await AgentMCP.startup({
-    id,
-    version,
-    rootURI,
-    bridgeSource: mcpCtx.BRIDGE_SRC,
-    skillSource: mcpCtx.SKILL_SRC,
-    clientsSource: mcpCtx.CLIENTS_SRC,
-  });
-
-  // 2. Start Agent-Zotero (unless an external standalone Agent-Zotero already registered)
-  if (Zotero.AgentZotero) {
-    try {
-      Zotero.debug("[ZoteroAgentZotero] External Zotero.AgentZotero detected; skipping embedded Agent-Zotero startup.");
-    } catch (e) {}
-    return;
-  }
-
-  azRootURI = rootURI + "agent-zotero/";
-  registerChromeURI(rootURI);
-
   const AbortCtor =
     (typeof AbortController !== "undefined" && AbortController) ||
     (mainWin && mainWin.AbortController) ||
     createAbortControllerPolyfill();
 
-  const azCtx = {
+  const sharedGlobals = {
     Zotero,
     Services,
     Components: comp,
@@ -213,6 +182,18 @@ async function startup({ id, version, resourceURI, rootURI }, reason) {
         : mainWin
           ? mainWin.TextEncoder
           : null,
+    btoa:
+      typeof btoa !== "undefined"
+        ? btoa
+        : mainWin && typeof mainWin.btoa === "function"
+          ? mainWin.btoa.bind(mainWin)
+          : null,
+    atob:
+      typeof atob !== "undefined"
+        ? atob
+        : mainWin && typeof mainWin.atob === "function"
+          ? mainWin.atob.bind(mainWin)
+          : null,
     AbortController: AbortCtor,
     setTimeout:
       typeof setTimeout !== "undefined"
@@ -233,11 +214,76 @@ async function startup({ id, version, resourceURI, rootURI }, reason) {
           ? mainWin.fetch.bind(mainWin)
           : null,
     console: getSafeConsole(),
+  };
+
+  // Load SHARED_FILES once into a single scope so queues/timers/restorePromise are never split-brained.
+  const sharedScope = Object.assign({}, sharedGlobals, { rootURI, id, version });
+  sharedScope._globalThis = sharedScope;
+  for (const file of SHARED_FILES) {
+    loadScript(rootURI + file, sharedScope);
+  }
+  const sharedExports = {
+    ZoteroAgentPlatform: sharedScope.ZoteroAgentPlatform,
+    ZoteroAgentPrefsStore: sharedScope.ZoteroAgentPrefsStore,
+    ZoteroAgentLangUtils: sharedScope.ZoteroAgentLangUtils,
+    ZoteroAgentMineruStore: sharedScope.ZoteroAgentMineruStore,
+    ZoteroAgentClientIds: sharedScope.ZoteroAgentClientIds,
+    ZoteroAgentMineruClient: sharedScope.ZoteroAgentMineruClient,
+    ZoteroAgentPrefsUI: sharedScope.ZoteroAgentPrefsUI,
+  };
+  const sharedBundle = {
+    Platform: sharedScope.ZoteroAgentPlatform,
+    PrefsStore: sharedScope.ZoteroAgentPrefsStore,
+    LangUtils: sharedScope.ZoteroAgentLangUtils,
+    MineruStore: sharedScope.ZoteroAgentMineruStore,
+    ClientIds: sharedScope.ZoteroAgentClientIds,
+    MineruClient: sharedScope.ZoteroAgentMineruClient,
+    PrefsUI: sharedScope.ZoteroAgentPrefsUI,
+  };
+
+  // 1. Start Zotero-Agent (AgentMCP) first so its preference pane registers first
+  const mcpCtx = Object.assign({}, sharedGlobals, sharedExports, { rootURI, id, version });
+  mcpCtx._globalThis = mcpCtx;
+
+  try {
+    for (const file of MCP_FILES) {
+      loadScript(rootURI + file, mcpCtx);
+    }
+
+    AgentMCP = mcpCtx.AgentMCP;
+    if (AgentMCP && !AgentMCP.shared) AgentMCP.shared = sharedBundle;
+    await AgentMCP.startup({
+      id,
+      version,
+      rootURI,
+      shared: sharedBundle,
+      bridgeSource: mcpCtx.BRIDGE_SRC,
+      skillSource: mcpCtx.SKILL_SRC,
+      clientsSource: mcpCtx.CLIENTS_SRC,
+    });
+  } catch (e) {
+    try {
+      Zotero.logError(e);
+    } catch (_) {}
+  }
+
+  // 2. Start Agent-Zotero (unless an external standalone Agent-Zotero already registered)
+  if (Zotero.AgentZotero) {
+    try {
+      Zotero.debug("[ZoteroAgentZotero] External Zotero.AgentZotero detected; skipping embedded Agent-Zotero startup.");
+    } catch (e) {}
+    return;
+  }
+
+  azRootURI = rootURI + "agent-zotero/";
+  registerChromeURI(rootURI);
+
+  const azCtx = Object.assign({}, sharedGlobals, sharedExports, {
     rootURI: azRootURI,
     id,
     version,
     chromeReady: Boolean(chromeHandle),
-  };
+  });
   azCtx._globalThis = azCtx;
 
   for (const file of AZ_CORE_FILES) {
@@ -245,6 +291,7 @@ async function startup({ id, version, resourceURI, rootURI }, reason) {
   }
 
   AgentZotero = azCtx.AgentZotero;
+  if (AgentZotero && !AgentZotero.shared) AgentZotero.shared = sharedBundle;
   Zotero.AgentZotero = AgentZotero;
   azStartedByUs = true;
 
@@ -252,6 +299,7 @@ async function startup({ id, version, resourceURI, rootURI }, reason) {
     id,
     version,
     rootURI: azRootURI,
+    shared: sharedBundle,
     chromeReady: Boolean(chromeHandle),
   });
 }
@@ -383,7 +431,7 @@ function shutdown({ id, version, resourceURI, rootURI }, reason) {
       }
     }
     if (rootURI) {
-      for (const file of MCP_FILES) {
+      for (const file of [...MCP_FILES, ...SHARED_FILES]) {
         try {
           unloadFn(rootURI + file);
         } catch (e) {}

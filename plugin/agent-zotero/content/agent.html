@@ -7,14 +7,16 @@
   <script>
     (function () {
       try {
-        var m = /[?&]theme=(black|dark|light)(?:&|$)/.exec(location.search || "");
+        var m = /[?&]theme=(black|dark|sepia|light)(?:&|$)/.exec(location.search || "");
         var t = m ? m[1] : "";
         if (!t && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) t = "black";
         if (t) document.documentElement.dataset.theme = t;
-        document.documentElement.style.background = t === "black" ? "#0c0c0c" : t === "dark" ? "#191919" : "#ffffff";
+        document.documentElement.style.background =
+          t === "black" ? "#0c0c0c" : t === "dark" ? "#191919" : t === "sepia" ? "#f1e8d2" : "#ffffff";
       } catch (e) {}
     })();
   </script>
+  <link rel="stylesheet" href="shared-reader-agent.css?v=0.99.0" />
   <link rel="stylesheet" href="agent.css?v=0.99.0-xplat9" />
 </head>
 <body>
@@ -148,6 +150,17 @@
           <button id="az-rename-cancel" type="button" class="az-btn-sm">取消</button>
           <button id="az-rename-save" type="button" class="az-btn-sm az-btn-primary">保存</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="az-close-session-modal" class="az-modal-bg" hidden>
+    <div class="az-modal">
+      <div class="az-modal-title">删除伴读对话</div>
+      <div id="az-close-session-desc" class="az-bp-desc">确定删除该对话页？将同时删除关联的 CLI 对话记录，且不可恢复。</div>
+      <div class="az-modal-btns">
+        <button id="az-close-session-cancel" type="button" class="az-btn-sm">取消</button>
+        <button id="az-close-session-confirm" type="button" class="az-btn-sm az-btn-danger">确认删除</button>
       </div>
     </div>
   </div>

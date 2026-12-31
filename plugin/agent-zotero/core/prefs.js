@@ -57,6 +57,13 @@
         global.Zotero.Prefs.set(PREF_PREFIX + "mineruIsOcrMigratedV1", true, true);
       }
     } catch (e) {}
+    // One-time migration: normalize legacy non-mineru pdfParser to mineru so the locked selector is never blank
+    try {
+      const curParser = String(global.Zotero.Prefs.get(PREF_PREFIX + "pdfParser", true) || "").trim();
+      if (curParser && curParser !== "mineru") {
+        global.Zotero.Prefs.set(PREF_PREFIX + "pdfParser", "mineru", true);
+      }
+    } catch (e) {}
   }
 
   function resetAll() {

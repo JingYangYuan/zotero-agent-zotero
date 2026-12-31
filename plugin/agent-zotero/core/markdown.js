@@ -828,9 +828,12 @@
       stash(`<span class="cc-math-inline" title="${escapeHtml(expr.trim())}">${renderMathText(expr)}</span>`),
     );
 
-    // Protect inline math $...$ (avoid currency like $100)
+    // Protect inline math $...$ (avoid currency like $100 or "$10 million and $20 million")
     s = s.replace(/\$(?!\s)([^$\n]+?)(?<!\s)\$/g, (m, expr) => {
-      if (/^\d+(?:[.,]\d+)?$/.test(expr.trim())) return m;
+      const t = expr.trim();
+      if (/^\d+(?:[.,]\d+)?$/.test(t)) return m;
+      if (/^\d+(?:[.,]\d+)?\s+(?:million|billion|thousand|trillion|hundred|percent|usd|cny|eur|gbp|rmb|and|to|or)\b/i.test(t)) return m;
+      if (!/[=+\-*/^_\\<>()[\]{}|]/.test(t) && (t.match(/[A-Za-z]{2,}/g) || []).length >= 3) return m;
       return stash(`<span class="cc-math-inline" title="${escapeHtml(expr)}">${renderMathText(expr)}</span>`);
     });
 
@@ -871,10 +874,10 @@
     // Escape remaining HTML safely
     s = escapeHtml(s);
 
-    // Bold / Italic / Strikethrough
+    // Bold / Italic / Strikethrough (CommonMark whitespace guard avoids turning "* p < 0.05; * p < 0.01" into <em>)
     s = s.replace(/\*\*([^*\n]+?)\*\*/g, "<strong>$1</strong>");
     s = s.replace(/__([^_\n]+?)__/g, "<strong>$1</strong>");
-    s = s.replace(/\*([^*\n]+?)\*/g, "<em>$1</em>");
+    s = s.replace(/(?<!\*)\*(?!\s|\*)([^*\n]+?)(?<!\s|\*)\*(?!\*)/g, "<em>$1</em>");
     s = s.replace(/~~([^~\n]+?)~~/g, "<del>$1</del>");
 
     // Universal superscript citation hyperlinks (works for any CLI agent)
@@ -1041,6 +1044,13 @@
     try {
       const parsed = JSON.parse(candidate);
       if (parsed !== null && typeof parsed === "object") {
+        if (Array.isArray(parsed)) {
+          // Reject plain bracketed numbers/citations like [1], [1, 2], [2020]
+          const hasStructured = parsed.some((it) => it !== null && typeof it === "object");
+          if (!hasStructured) return null;
+        } else if (Object.keys(parsed).length === 0) {
+          return null;
+        }
         return { raw: candidate, nextIdx: j };
       }
     } catch (e) {}
@@ -1317,6 +1327,7 @@
           /^[-*+]\s+/.test(next) ||
           ORDERED_LIST_RE.test(next) ||
           /^(?:---|\*\*\*|___)\s*$/.test(next) ||
+          /^<table[\s>]/i.test(next) ||
           (next.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1]))
         ) {
           break;

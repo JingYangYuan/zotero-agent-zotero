@@ -24,7 +24,7 @@ html[data-theme="light"] {
 }
 
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
+  :root:not([data-theme]) {
     color-scheme: dark;
     --bg: #101010;
     --elev: #171717;
@@ -61,6 +61,8 @@ html[data-theme="sepia"] {
   --danger: #b42318;
   --code-bg: rgba(92, 68, 36, 0.08);
   --shadow: 0 2px 10px rgba(54, 42, 29, 0.08);
+  --turn-glass: rgba(248, 242, 226, 0.86);
+  --turn-active-bg: rgba(92, 68, 36, 0.14);
 }
 
 html[data-theme="dark"] {
@@ -134,9 +136,11 @@ html, body {
   margin: 0;
   padding: 0;
   height: 100%;
+  max-width: 100%;
+  overflow: hidden;
   background: var(--bg);
   color: var(--ink);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei", "Hiragino Sans GB", "Noto Sans CJK SC", sans-serif;
   font-size: 13px;
   -webkit-font-smoothing: antialiased;
 }
@@ -628,8 +632,29 @@ body {
   border-left: 2px solid var(--hairline);
   color: var(--ink-soft);
 }
-.az-md table { border-collapse: collapse; width: 100%; font-size: 0.88em; margin: 8px 0; }
-.az-md th, .az-md td { border-top: 1px solid var(--hairline); border-bottom: 1px solid var(--hairline); padding: 4px 6px; text-align: left; }
+.az-md {
+  max-width: 100%;
+  overflow-x: hidden;
+  overflow-wrap: break-word;
+  word-wrap: break-word;
+}
+.az-md table {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  font-size: 0.88em;
+  margin: 8px 0;
+}
+.az-md th, .az-md td {
+  border-top: 1px solid var(--hairline);
+  border-bottom: 1px solid var(--hairline);
+  padding: 4px 6px;
+  text-align: left;
+  vertical-align: top;
+  word-break: break-word;
+}
 .az-md code { background: var(--code-bg); padding: 1px 4px; border-radius: 3px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.86em; }
 .az-md pre { background: var(--code-bg); padding: 8px 10px; border-radius: 6px; overflow-x: auto; font-size: 0.86em; margin: 4px 0 0; }
 .az-md .cc-math-inline, .az-md .cc-math-block { font-family: "Cambria Math", "STIX Two Math", Georgia, serif; }
@@ -833,10 +858,19 @@ html[data-theme="dark"] .az-md .cc-j-bool, html[data-theme="black"] .az-md .cc-j
 .az-status-inline {
   font-size: var(--ui-meta-size);
   color: var(--ink-muted);
-  padding: 1px 2px 3px;
+  height: 18px;
+  line-height: 18px;
+  padding: 0 2px;
+  box-sizing: border-box;
+  flex-shrink: 0;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.az-status-inline[hidden] {
+  display: block !important;
+  visibility: hidden;
 }
 
 .az-composer-bar {
@@ -894,10 +928,10 @@ html[data-theme="dark"] .az-md .cc-j-bool, html[data-theme="black"] .az-md .cc-j
   color: var(--ink);
 }
 #az-backend {
-  flex: 0 0 80px;
-  width: 80px;
-  min-width: 80px;
-  max-width: 80px;
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 72px;
+  max-width: 112px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -1016,12 +1050,12 @@ html[data-theme="dark"] .az-md .cc-j-bool, html[data-theme="black"] .az-md .cc-j
   border-color: rgba(220, 38, 38, 0.28);
 }
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .az-select-mode[data-mode="core"] {
+  :root:not([data-theme]) .az-select-mode[data-mode="core"] {
     color: #fbbf24;
     background: rgba(245, 158, 11, 0.16);
     border-color: rgba(251, 191, 36, 0.30);
   }
-  :root:not([data-theme="light"]) .az-select-mode[data-mode="full"] {
+  :root:not([data-theme]) .az-select-mode[data-mode="full"] {
     color: #fca5a5;
     background: rgba(239, 68, 68, 0.18);
     border-color: rgba(248, 113, 113, 0.34);
@@ -1146,6 +1180,11 @@ html[data-theme="black"] .az-select-mode[data-mode="full"] {
   border-color: var(--brand);
   color: #fff;
 }
+.az-btn-danger {
+  background: #cf222e;
+  border-color: #cf222e;
+  color: #fff;
+}
 
 .az-batch-bar {
   padding: 5px 10px 6px;
@@ -1233,7 +1272,7 @@ html[data-theme="black"] .az-select-mode[data-mode="full"] {
 .az-toast {
   position: fixed; bottom: 86px; left: 50%; transform: translateX(-50%);
   padding: 5px 12px; border-radius: 999px; background: rgba(15, 15, 15, 0.88);
-  color: #fff; font-size: var(--ui-size); z-index: 90;
+  color: #fff; font-size: var(--ui-size); z-index: 110;
 }
 
 [hidden] { display: none !important; }

@@ -1,16 +1,13 @@
-/* CLI Companion Reader — Multi-tier PDF -> Structured Markdown Parser
- * Tier 1: Local Python3 + PyMuPDF (two-column aware, headings, tables, figures)
- * Tier 2: Local pdftotext -layout fallback
- * Tier 3: Zotero built-in fulltext index fallback
- * Optional: MinerU API (configured in preferences)
+/* CLI Companion Reader — MinerU-Only PDF -> Structured Markdown Parser
+ * Local PyMuPDF / pdftotext / Zotero-fulltext fallbacks have been removed.
+ * Only MinerU v4 cloud parsing is allowed; missing token, >200-page limit, or
+ * MinerU failure throws a typed error so the UI shows a centered modal and
+ * returns to the native PDF tab.
  */
 
 (function (global) {
   "use strict";
 
-  const Runner =
-    global.CLICompanionRunner ||
-    (typeof require !== "undefined" ? require("./cli-runner.js") : null);
   const Cache =
     global.CLICompanionCache ||
     (typeof require !== "undefined" ? require("./cache.js") : null);
@@ -57,78 +54,8 @@
     };
   }
 
-  async function ensurePythonExtractorScript() {
-    const scriptSrc = global.PYTHON_EXTRACTOR_SRC || "";
-    if (!scriptSrc) {
-      throw new Error("未打包 extract_pdf.py 源码。");
-    }
-    const binDir = global.PathUtils.join(Cache.getRootDir(), "_bin");
-    await Cache.ensureDir(binDir);
-    const scriptPath = global.PathUtils.join(binDir, "extract_pdf.py");
-    await global.IOUtils.writeUTF8(scriptPath, scriptSrc);
-    return scriptPath;
-  }
-
-  async function parseWithPyMuPDF(pdfPath, itemKey, prefs) {
-    const py = await Runner.resolveExecutable(prefs.pythonPath || "python3");
-    if (!py) throw new Error("未找到 python3");
-    const scriptPath = await ensurePythonExtractorScript();
-    const outJson = global.PathUtils.join(Cache.getItemDir(itemKey), "_parsed.tmp.json");
-    await Cache.ensureDir(Cache.getItemDir(itemKey));
-
-    const args = [scriptPath, "--pdf", pdfPath, "--out", outJson];
-    if (Number(prefs.maxPages) > 0) {
-      args.push("--max-pages", String(Math.floor(Number(prefs.maxPages))));
-    }
-    if (prefs.extractImages) {
-      const figDir = Cache.getFiguresDir(itemKey);
-      await Cache.ensureDir(figDir);
-      args.push("--extract-images", "--image-dir", figDir);
-    }
-
-    const res = await Runner.runRawProcess({
-      command: py,
-      args,
-      timeoutMs: 120000,
-    });
-    if (res.exitCode !== 0) {
-      throw new Error(`PyMuPDF 解析失败: ${res.stderr.slice(0, 400)}`);
-    }
-    const text = await global.IOUtils.readUTF8(outJson);
-    try {
-      await global.IOUtils.remove(outJson);
-    } catch (e) {}
-    return JSON.parse(text);
-  }
-
-  async function parseWithPdftotext(pdfPath, prefs) {
-    const bin = await Runner.resolveExecutable("pdftotext");
-    if (!bin) throw new Error("未找到 pdftotext");
-    const args = ["-enc", "UTF-8"];
-    if (Number(prefs.maxPages) > 0) {
-      args.push("-l", String(Math.floor(Number(prefs.maxPages))));
-    }
-    args.push(pdfPath, "-");
-    const res = await Runner.runRawProcess({ command: bin, args, timeoutMs: 60000 });
-    if (res.exitCode !== 0) {
-      throw new Error(`pdftotext 解析失败: ${res.stderr.slice(0, 300)}`);
-    }
-    return splitPlainTextIntoBlocks(res.stdout, "pdftotext");
-  }
-
-  async function parseWithZoteroFulltext(attachmentItem) {
-    if (!attachmentItem || !global.Zotero.Fulltext) {
-      throw new Error("Zotero Fulltext 不可用");
-    }
-    const content = await global.Zotero.Fulltext.getItemContent(attachmentItem.id);
-    const txt = content && content.content ? content.content : "";
-    if (!txt.trim()) {
-      throw new Error("Zotero 全文索引为空（请先在 Zotero 中建立索引或使用 PyMuPDF）。");
-    }
-    return splitPlainTextIntoBlocks(txt, "zotero-fulltext");
-  }
-
-  const PAGE_LIMIT_ERR_MSG = "超过 200 页，无法扫描为 Markdown（请拆分 PDF 后再试）";
+  const PAGE_LIMIT_ERR_MSG = "超过 200 页，MinerU 无法解析（请拆分 PDF 后再试）";
+  const NOT_CONFIGURED_ERR_MSG = "未配置 MinerU API Key，请前往「设置 → Agent-Zotero」填写后再使用双语全文阅读。";
 
   function isPageLimitMessage(msg) {
     return /number of pages exceeds limit|exceeds.*200\s*pages|too many pages|超过\s*200\s*页/i.test(
@@ -136,11 +63,15 @@
     );
   }
 
-  function createPageLimitError(rawReason = "") {
-    const err = new Error(PAGE_LIMIT_ERR_MSG);
-    err.code = "MINERU_PAGE_LIMIT";
-    if (rawReason) err.mineruSkipReason = rawReason;
+  function createTypedError(code, message, extra = {}) {
+    const err = new Error(message);
+    err.code = code;
+    Object.assign(err, extra);
     return err;
+  }
+
+  function createPageLimitError(rawReason = "") {
+    return createTypedError("MINERU_PAGE_LIMIT", PAGE_LIMIT_ERR_MSG, rawReason ? { mineruSkipReason: rawReason } : {});
   }
 
   function isPermanentMineruSkip(cached) {
@@ -156,47 +87,46 @@
     );
   }
 
-  function isCacheCompatible(cached, mode, hasMineruKey) {
+  function isCacheCompatible(cached, _mode, hasMineruKey) {
     if (!cached || !Array.isArray(cached.blocks) || !cached.blocks.length) return false;
-    if (cached.restoredFromCacheAttachment) return true;
-    if (cached.restoredFromNote) return true;
+    if (cached.restoredFromCacheAttachment && String(cached.engine || "") === "mineru") return true;
+    if (cached.restoredFromNote && String(cached.engine || "") === "mineru") return true;
     const eng = String(cached.engine || "");
-    if (mode === "mineru" && hasMineruKey) {
-      if (eng !== "mineru") {
-        // Respect cached local fallback when cloud MinerU permanently rejected the PDF (e.g. >200 pages / >200MB)
-        return isPermanentMineruSkip(cached);
-      }
-      const MinerU = global.AgentZoteroMinerU;
-      if (
-        MinerU &&
-        typeof MinerU.isDocTextCorrupted === "function" &&
-        cached.isOcr !== true &&
-        MinerU.isDocTextCorrupted(cached)
-      ) {
-        return false;
-      }
-      return true;
+    // Strictly reject legacy PyMuPDF / pdftotext / Zotero-fulltext caches
+    if (eng !== "mineru") return false;
+    if (!hasMineruKey) return true;
+    const MinerU = global.AgentZoteroMinerU;
+    if (
+      MinerU &&
+      typeof MinerU.isDocTextCorrupted === "function" &&
+      cached.isOcr !== true &&
+      MinerU.isDocTextCorrupted(cached)
+    ) {
+      return false;
     }
-    if (mode === "pymupdf") return eng === "pymupdf";
-    if (mode === "pdftotext") return eng === "pdftotext";
-    if (mode === "zotero") return eng === "zotero-fulltext";
     return true;
   }
 
   async function parseAttachment(attachmentItem, parentKey, prefs = {}, options = {}) {
     const force = Boolean(options.force);
     const cacheKey = parentKey || attachmentItem.key;
-    const mode = prefs.pdfParser || "mineru";
     const hasMineruKey = Boolean(String(prefs.mineruApiToken || "").trim());
 
     if (!force) {
       const cached = await Cache.readJSON(cacheKey, "doc.json", null);
-      if (isCacheCompatible(cached, mode, hasMineruKey)) {
+      if (isCacheCompatible(cached, "mineru", hasMineruKey)) {
         return cached;
+      }
+      if (cached && Number(cached.totalPages || cached.pages || 0) > 200) {
+        throw createPageLimitError(`PDF 共 ${Number(cached.totalPages || cached.pages)} 页，超过 200 页上限`);
       }
     }
 
-    if (force && mode === "mineru" && hasMineruKey) {
+    if (!hasMineruKey) {
+      throw createTypedError("MINERU_NOT_CONFIGURED", NOT_CONFIGURED_ERR_MSG);
+    }
+
+    if (force) {
       const cached = await Cache.readJSON(cacheKey, "doc.json", null);
       if (cached && Number(cached.totalPages || cached.pages || 0) > 200) {
         throw createPageLimitError(`PDF 共 ${Number(cached.totalPages || cached.pages)} 页，超过 200 页上限`);
@@ -204,73 +134,41 @@
     }
 
     const pdfPath = attachmentItem ? await attachmentItem.getFilePathAsync() : "";
+    if (!pdfPath) {
+      throw createTypedError("MINERU_NO_FILE", "未找到本地 PDF 文件，无法提交 MinerU 解析。");
+    }
+
+    const MinerU = global.AgentZoteroMinerU;
+    if (!MinerU || typeof MinerU.parseWithMinerU !== "function") {
+      throw createTypedError("MINERU_UNAVAILABLE", "MinerU 解析模块不可用。");
+    }
+
     const onStatus = options.onStatus || null;
     let doc = null;
-    let mineruSkipReason = "";
-    const errors = [];
-
-    if (mode === "mineru" && pdfPath) {
-      const MinerU = global.AgentZoteroMinerU;
-      if (MinerU && String(prefs.mineruApiToken || "").trim()) {
-        try {
-          doc = await MinerU.parseWithMinerU(attachmentItem, pdfPath, cacheKey, prefs, {
-            force,
-            onStatus,
-            signal: options.signal || null,
-            publicationTitle: options.publicationTitle || "",
-          });
-        } catch (e) {
-          if (e && e.name === "AbortError") throw e;
-          const msg = e.message || String(e);
-          if (isPageLimitMessage(msg)) {
-            throw createPageLimitError(msg);
-          }
-          if (/file size exceeds|exceeds.*200\s*mb/i.test(msg)) {
-            mineruSkipReason = msg;
-          }
-          errors.push(`MinerU 失败已自动回退本地解析：${msg}`);
-        }
-      } else {
-        errors.push("未填写 MinerU API Key，已自动回退本地 PyMuPDF 解析（可在 设置 → Agent-Zotero 填写）。");
+    try {
+      doc = await MinerU.parseWithMinerU(attachmentItem, pdfPath, cacheKey, prefs, {
+        force,
+        onStatus,
+        signal: options.signal || null,
+        publicationTitle: options.publicationTitle || "",
+      });
+    } catch (e) {
+      if (e && e.name === "AbortError") throw e;
+      const msg = e && e.message ? e.message : String(e);
+      if (isPageLimitMessage(msg)) {
+        throw createPageLimitError(msg);
       }
-    }
-
-    if (!doc && (mode === "auto" || mode === "pymupdf" || mode === "mineru") && pdfPath) {
-      try {
-        if (onStatus) onStatus("正在使用本地 PyMuPDF 解析 PDF…");
-        doc = await parseWithPyMuPDF(pdfPath, cacheKey, prefs);
-      } catch (e) {
-        errors.push(e.message || String(e));
-      }
-    }
-
-    if (!doc && (mode === "auto" || mode === "pdftotext" || mode === "mineru") && pdfPath) {
-      try {
-        doc = await parseWithPdftotext(pdfPath, prefs);
-      } catch (e) {
-        errors.push(e.message || String(e));
-      }
-    }
-
-    if (!doc && (mode === "auto" || mode === "zotero" || mode === "mineru" || !pdfPath)) {
-      try {
-        doc = await parseWithZoteroFulltext(attachmentItem);
-      } catch (e) {
-        errors.push(e.message || String(e));
-      }
+      throw createTypedError("MINERU_FAILED", `MinerU 解析失败：${msg}`);
     }
 
     if (!doc || !doc.blocks || !doc.blocks.length) {
-      throw new Error(`无法解析该文献正文：${errors.join(" | ") || "未知错误"}`);
+      throw createTypedError("MINERU_EMPTY", "MinerU 未返回有效正文内容。");
     }
 
     doc.attachmentKey = attachmentItem.key;
     doc.pdfPath = pdfPath;
     doc.parsedAt = new Date().toISOString();
-    doc.warnings = errors;
-    if (mineruSkipReason) {
-      doc.mineruSkipReason = mineruSkipReason;
-    }
+    doc.warnings = [];
     await Cache.writeJSON(cacheKey, "doc.json", doc);
     return doc;
   }

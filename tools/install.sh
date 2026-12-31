@@ -4,7 +4,31 @@
 # and removes the legacy standalone agent-zotero@yjy.dev.xpi if present.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-PROFILE="$HOME/Library/Application Support/Zotero/Profiles/9x3rvg9b.default"
+PROFILE=""
+NO_LAUNCH=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --no-launch) NO_LAUNCH=1 ;;
+    --profile) shift; PROFILE="${1:-}" ;;
+    --profile=*) PROFILE="${1#*=}" ;;
+    *) echo "Unknown arg: $1" >&2; exit 2 ;;
+  esac
+  shift
+done
+
+if [ -z "$PROFILE" ]; then
+  PROFILES_DIR="$HOME/Library/Application Support/Zotero/Profiles"
+  if [ -d "$PROFILES_DIR" ]; then
+    # Pick the most recently modified profile containing prefs.js
+    PROFILE="$(ls -1dt "$PROFILES_DIR"/*/ 2>/dev/null | while read -r d; do
+      [ -f "${d}prefs.js" ] && { echo "${d%/}"; break; }
+    done || true)"
+  fi
+fi
+if [ -z "$PROFILE" ] || [ ! -d "$PROFILE" ]; then
+  echo "ERROR: Could not locate Zotero profile directory. Pass --profile <dir>." >&2
+  exit 1
+fi
 XPI="$ROOT/build/zotero-agent-zotero.xpi"
 
 if [ ! -f "$XPI" ]; then
@@ -25,6 +49,7 @@ if pgrep -f "Zotero.app/Contents/MacOS" >/dev/null 2>&1; then
   fi
 fi
 
+mkdir -p "$PROFILE/extensions"
 cp "$XPI" "$PROFILE/extensions/zotero-agent-mcp@yjy.dev.xpi"
 if [ -f "$PROFILE/extensions/agent-zotero@yjy.dev.xpi" ]; then
   rm -f "$PROFILE/extensions/agent-zotero@yjy.dev.xpi"
@@ -47,14 +72,16 @@ PYEOF
   fi
 fi
 
-NO_LAUNCH=0
-if [ "${1:-}" = "--no-launch" ]; then
-  NO_LAUNCH=1
-fi
 echo "Installed unified plugin to $PROFILE/extensions/zotero-agent-mcp@yjy.dev.xpi"
 if command -v shasum >/dev/null 2>&1; then
-  echo "SHA256 src: $(shasum -a 256 "$XPI" | awk '{print $1}')"
-  echo "SHA256 dst: $(shasum -a 256 "$PROFILE/extensions/zotero-agent-mcp@yjy.dev.xpi" | awk '{print $1}')"
+  SRC_HASH="$(shasum -a 256 "$XPI" | awk '{print $1}')"
+  DST_HASH="$(shasum -a 256 "$PROFILE/extensions/zotero-agent-mcp@yjy.dev.xpi" | awk '{print $1}')"
+  echo "SHA256 src: $SRC_HASH"
+  echo "SHA256 dst: $DST_HASH"
+  if [ "$SRC_HASH" != "$DST_HASH" ]; then
+    echo "ERROR: SHA256 mismatch after copy!" >&2
+    exit 1
+  fi
 fi
 if [ "$NO_LAUNCH" -eq 0 ] && command -v open >/dev/null 2>&1; then
   open -a Zotero || true

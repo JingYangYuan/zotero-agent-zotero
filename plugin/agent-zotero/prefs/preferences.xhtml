@@ -13,6 +13,10 @@
     .az-mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 10.5px;
       color: rgba(127,127,127,.95); user-select: text; }
     .az-name { font-size: 12.5px; font-weight: 600; min-width: 132px; }
+    .az-name-wrap { display: inline-flex; align-items: center; gap: 7px; min-width: 144px; flex-shrink: 0; }
+    .az-name-wrap .az-name { min-width: 0; }
+    .az-cli-icon { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px;
+      border-radius: 4px; flex-shrink: 0; font-size: 10.5px; font-weight: 700; line-height: 1; overflow: hidden; }
     .az-badge { font-size: 10px; font-weight: 600; padding: 0 6px; border-radius: 999px;
       border: 1px solid rgba(127,127,127,.35); color: rgba(127,127,127,.95); white-space: nowrap; }
     .az-badge.ok { color: #2da44e; border-color: rgba(45,164,78,.5); background: rgba(45,164,78,.10); }
@@ -74,20 +78,16 @@
         <label value="MinerU Token" control="az-mineru-token"/>
         <html:input id="az-mineru-token" type="password" class="az-mono"
                     spellcheck="false" style="flex:1;min-width:150px"
-                    data-i18n-ph="mineruPlaceholder" placeholder="留空则本地解析"/>
+                    data-i18n-ph="mineruPlaceholder" placeholder="必填：用于 MinerU 云端解析"/>
         <button id="az-mineru-toggle" data-i18n="show" label="显示"/>
         <button id="az-mineru-test" data-i18n="test" label="测试"/>
       </hbox>
       <description id="az-mineru-link" class="az-link">https://mineru.net/apiManage</description>
       <hbox align="center" style="margin-top:6px">
         <label value="解析引擎" data-i18n="parserEngine" control="az-parser"/>
-        <menulist id="az-parser" style="min-width:120px">
+        <menulist id="az-parser" style="min-width:120px" disabled="true">
           <menupopup>
             <menuitem value="mineru" label="MinerU"/>
-            <menuitem value="pymupdf" label="PyMuPDF"/>
-            <menuitem value="auto" label="自动回退"/>
-            <menuitem value="pdftotext" label="pdftotext"/>
-            <menuitem value="zotero" label="Zotero 索引"/>
           </menupopup>
         </menulist>
         <checkbox id="az-extract-img" data-i18n="extractImages" label="提取图片" native="true"/>
@@ -189,6 +189,9 @@
       <separator class="thin"/>
       <hbox align="center" id="az-tr-health-row" style="margin-top:2px">
         <description id="az-tr-health-text" flex="1" class="az-hint" data-i18n="trHealthChecking">正在扫描译文…</description>
+        <label value="并发" data-i18n="repairConcurrency" control="az-repair-concurrency" class="az-hint"/>
+        <html:input id="az-repair-concurrency" type="number" min="1" max="50" step="1" class="az-mono"
+                    style="width:52px;text-align:center;padding:2px 4px;"/>
         <button id="az-btn-repair-tr" data-i18n="trHealthRepair" label="一键修复"/>
       </hbox>
     </groupbox>

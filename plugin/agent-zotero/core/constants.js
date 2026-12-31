@@ -70,7 +70,7 @@
     minimax: {
       id: "minimax",
       label: "MiniMax Code",
-      command: "minimax",
+      command: "mcode",
       pinned: true,
       description: "MiniMax Code CLI",
     },
@@ -258,6 +258,7 @@
 
     targetLang: "简体中文",
     translateChunkChars: 0, // 0 = unlimited, translate whole paper in one direct call
+    repairConcurrency: 20, // max parallel papers during one-click repair (1-50)
     autoTranslateOnOpen: true,
     translateGlossaryFirst: true,
     translateSystemPrompt:
@@ -350,7 +351,9 @@
     "- 不确定是否为缺陷时宁可保持原样；仅针对确凿有缺陷的块输出指令，若无问题只输出 []。",
   ].join("\n");
 
-  const UI_LANG_TO_TARGET_LANG = {
+  const _SharedLang = global.ZoteroAgentLangUtils || null;
+
+  const UI_LANG_TO_TARGET_LANG = (_SharedLang && _SharedLang.UI_LANG_TO_TARGET_LANG) || {
     "zh-CN": "简体中文",
     "zh-TW": "繁體中文",
     en: "English",
@@ -358,24 +361,29 @@
   };
 
   function uiLangToTargetLang(uiLang) {
+    if (_SharedLang) return _SharedLang.uiLangToTargetLang(uiLang);
     return UI_LANG_TO_TARGET_LANG[String(uiLang || "").trim()] || "";
   }
 
   function isTargetTraditionalChinese(targetLang) {
+    if (_SharedLang) return _SharedLang.isTargetTraditionalChinese(targetLang);
     return /繁體|繁体|zh-tw|zh-hk|hant/i.test(String(targetLang || "").trim());
   }
 
   function isTargetChineseLang(targetLang) {
+    if (_SharedLang) return _SharedLang.isTargetChineseLang(targetLang);
     const t = String(targetLang || "简体中文").trim().toLowerCase();
     return !t || /中文|汉语|汉文|zh|chinese|简体|繁體|繁体/.test(t);
   }
 
   function isTargetEnglishLang(targetLang) {
+    if (_SharedLang) return _SharedLang.isTargetEnglishLang(targetLang);
     const t = String(targetLang || "").trim().toLowerCase();
     return /^(?:en|eng|english|英文|英语)$/.test(t) || /\benglish\b/.test(t);
   }
 
   function normalizeTargetLangKey(targetLang) {
+    if (_SharedLang) return _SharedLang.normalizeTargetLangKey(targetLang);
     if (isTargetChineseLang(targetLang)) return "zh";
     if (isTargetEnglishLang(targetLang)) return "en";
     const s = String(targetLang || "").trim();
@@ -389,11 +397,13 @@
   }
 
   function getTranslationsFilename(targetLang) {
+    if (_SharedLang) return _SharedLang.getTranslationsFilename(targetLang);
     const k = normalizeTargetLangKey(targetLang);
     return k === "zh" ? "translations.json" : `translations.${k}.json`;
   }
 
   function getGlossaryFilename(targetLang) {
+    if (_SharedLang) return _SharedLang.getGlossaryFilename(targetLang);
     const k = normalizeTargetLangKey(targetLang);
     return k === "zh" ? "glossary.json" : `glossary.${k}.json`;
   }

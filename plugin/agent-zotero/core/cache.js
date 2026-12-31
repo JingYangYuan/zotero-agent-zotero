@@ -36,11 +36,49 @@
     }
   }
 
+  const _Platform = global.ZoteroAgentPlatform || null;
+  const _writeQueues = new Map();
+  const _keyedQueue = _Platform && typeof _Platform.createKeyedQueue === "function"
+    ? _Platform.createKeyedQueue()
+    : null;
+
+  function enqueueWrite(key, fn) {
+    if (_keyedQueue) return _keyedQueue(key, fn);
+    const k = String(key || "__global__");
+    const prev = _writeQueues.get(k) || Promise.resolve();
+    const next = prev.then(() => fn(), () => fn());
+    _writeQueues.set(
+      k,
+      next.finally(() => {
+        if (_writeQueues.get(k) === next) _writeQueues.delete(k);
+      })
+    );
+    return next;
+  }
+
   async function writeJSON(itemKey, filename, data) {
-    const dir = await ensureDir(getItemDir(itemKey));
-    const path = global.PathUtils.join(dir, filename);
-    await global.IOUtils.writeUTF8(path, JSON.stringify(data, null, 2));
-    return path;
+    const queueKey = `${sanitizeKey(itemKey)}::${filename}`;
+    return enqueueWrite(queueKey, async () => {
+      const dir = await ensureDir(getItemDir(itemKey));
+      const path = global.PathUtils.join(dir, filename);
+      const text = JSON.stringify(data);
+      if (_Platform && typeof _Platform.atomicWriteUTF8 === "function") {
+        return await _Platform.atomicWriteUTF8(path, text);
+      }
+      const tmp = `${path}.tmp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      try {
+        await global.IOUtils.writeUTF8(path, text, { tmpPath: tmp });
+      } catch (e) {
+        try {
+          await global.IOUtils.writeUTF8(tmp, text);
+          await global.IOUtils.move(tmp, path);
+        } catch (e2) {
+          await global.IOUtils.remove(tmp, { ignoreAbsent: true }).catch(() => {});
+          throw e2;
+        }
+      }
+      return path;
+    });
   }
 
   async function clearItem(itemKey) {
@@ -54,11 +92,21 @@
     }
   }
 
+  // Preserve non-item runtime/config entries (mineru-token, _bin, _repair-history.jsonl, _tmp, _exports)
+  function isReservedCacheEntry(name) {
+    return !name || name.startsWith("_") || name === "mineru-token";
+  }
+
   async function clearAll() {
     const dir = getRootDir();
     try {
       if (await global.IOUtils.exists(dir)) {
-        await global.IOUtils.remove(dir, { recursive: true });
+        const children = await global.IOUtils.getChildren(dir);
+        for (const child of children) {
+          const base = String(child || "").split(/[\\/]/).pop();
+          if (isReservedCacheEntry(base)) continue;
+          await global.IOUtils.remove(child, { recursive: true, ignoreAbsent: true });
+        }
       }
       await ensureDir(dir);
     } catch (e) {
@@ -73,7 +121,11 @@
         return { items: 0, dir };
       }
       const children = await global.IOUtils.getChildren(dir);
-      return { items: children.length, dir };
+      const itemDirs = children.filter((p) => {
+        const base = String(p || "").split(/[\\/]/).pop();
+        return !isReservedCacheEntry(base);
+      });
+      return { items: itemDirs.length, dir };
     } catch (e) {
       return { items: 0, dir };
     }
@@ -82,6 +134,7 @@
   const TR_TRAIL_FN_RE = /(?:\s*(?:<sup\b[^>]*>[\s\S]*?<\/sup>|\$\^\{[^}]+\}\$|[⁰¹²³⁴⁵⁶⁷⁸⁹①-⑳]+))+\s*$/i;
   const TR_TRAIL_ASCII_FN_RE = /([。！？；：.!?;:…）)」』”"'\])])\s*\d{1,3}\s*$/;
   const TR_TERM_PUNCT_RE = /[。！？；：.!?;:…）)」』”"'\]]$/;
+  const TR_SENTENCE_END_RE = /[。！？；：.!?;:…]$/;
   const TR_EMPTY_PAREN_RE = /[（(]\s*[，,、；;：:]?\s*[）)]/g;
   const TR_DANGLING_PAREN_RE = /[（(][^）)]{0,120}[,;；、]\s*$/;
   const TR_META_NOTE_RE = /（注：本段译文已并入上文|此处保留原块结构/;
@@ -110,6 +163,7 @@
     const orphanIds = [];
 
     for (const [id, val] of entries) {
+      if (typeof id === "string" && id.startsWith("_")) continue;
       const trText = (
         typeof val === "string"
           ? val
@@ -121,7 +175,7 @@
         orphanIds.push(id);
         continue;
       }
-      if (!trText || src.type === "table" || src.type === "figure" || src.type === "code") continue;
+      if (!trText || src.type === "figure" || src.type === "code") continue;
       const srcText = String(src.text || src.md || "").trim();
       if (!srcText) continue;
 
@@ -150,13 +204,13 @@
 
       const srcStrip = stripTrailingFootnoteMarker(srcText);
       const trStrip = stripTrailingFootnoteMarker(trText);
-      const srcCleanEnds = TR_TERM_PUNCT_RE.test(srcStrip);
+      const srcCleanEnds = TR_SENTENCE_END_RE.test(srcStrip);
       const trCleanEnds = TR_TERM_PUNCT_RE.test(trStrip);
       const isShort =
         srcText.length >= 250 &&
         !hasSrcMathBlock &&
         (trText.length < srcText.length * 0.14 ||
-          (srcCleanEnds && !trCleanEnds && trText.length < srcText.length * 0.35));
+          (srcCleanEnds && !trCleanEnds && trText.length < srcText.length * 0.28));
       const isDangling = srcText.length >= 120 && TR_DANGLING_PAREN_RE.test(trStrip);
       if (isShort || isDangling) {
         truncated++;

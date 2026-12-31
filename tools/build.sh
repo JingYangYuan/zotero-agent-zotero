@@ -4,6 +4,7 @@
 # - wraps plugin/skill/SKILL.md -> plugin/skill-source.js
 # - wraps plugin/clients.json -> plugin/clients-source.js
 # - wraps helper/extract_pdf.py -> plugin/agent-zotero/core/python-extractor-source.js
+# - wraps helper/find_highlight_rects.py -> plugin/agent-zotero/core/highlight-rects-source.js
 # - wraps plugin/agent-zotero/content/pdf-selection-popup.css -> plugin/agent-zotero/core/popup-css-source.js
 # - validates Python syntax, XHTML XML for both preference panes, and all JS/MJS syntax
 # - packages plugin/ into build/zotero-agent-zotero.xpi and prints MCP context-size diagnostics
@@ -42,14 +43,17 @@ const clients = JSON.parse(clientsRaw);
 embedVar(`${root}/plugin/clients.json`, `${root}/plugin/clients-source.js`, 'CLIENTS_SRC', 'plugin/clients.json');
 
 const pySrc = embedGlobal(`${root}/helper/extract_pdf.py`, `${root}/plugin/agent-zotero/core/python-extractor-source.js`, 'PYTHON_EXTRACTOR_SRC', 'helper/extract_pdf.py');
+const hlSrc = embedGlobal(`${root}/helper/find_highlight_rects.py`, `${root}/plugin/agent-zotero/core/highlight-rects-source.js`, 'HIGHLIGHT_RECTS_SRC', 'helper/find_highlight_rects.py');
 const popupCss = embedGlobal(`${root}/plugin/agent-zotero/content/pdf-selection-popup.css`, `${root}/plugin/agent-zotero/core/popup-css-source.js`, 'POPUP_CSS_SRC', 'plugin/agent-zotero/content/pdf-selection-popup.css');
 
 // Sanity checks
 const manifest = JSON.parse(fs.readFileSync(`${root}/plugin/manifest.json`, 'utf8'));
 const pkg = JSON.parse(fs.readFileSync(`${root}/package.json`, 'utf8'));
 const bridgeVer = bridge.match(/const VERSION = "([^"]+)"/)?.[1];
-if (!pkg.version || pkg.version !== manifest.version || pkg.version !== bridgeVer) {
-  throw new Error(`Version mismatch: package=${pkg.version} manifest=${manifest.version} bridge=${bridgeVer}`);
+const companionSrc = fs.readFileSync(`${root}/plugin/agent-zotero/core/companion.js`, 'utf8');
+const companionVer = companionSrc.match(/version:\s*"([^"]+)"/)?.[1];
+if (!pkg.version || pkg.version !== manifest.version || pkg.version !== bridgeVer || !companionVer || companionVer !== pkg.version) {
+  throw new Error(`Version mismatch: package=${pkg.version} manifest=${manifest.version} bridge=${bridgeVer} companion=${companionVer}`);
 }
 if (!bridge.includes('const TOOLS_ALL = [')) {
   throw new Error('bridge: TOOLS_ALL not found — bridge-source embedding looks wrong');
@@ -68,6 +72,7 @@ console.log(`bridge-source.js: ${Buffer.byteLength(bridge)} bytes`);
 console.log(`skill-source.js:  ${Buffer.byteLength(skill)} bytes`);
 console.log(`clients-source.js: ${Buffer.byteLength(clientsRaw)} bytes (${clients.clients.length} clients)`);
 console.log(`python-extractor-source.js: ${Buffer.byteLength(pySrc)} bytes`);
+console.log(`highlight-rects-source.js: ${Buffer.byteLength(hlSrc)} bytes`);
 console.log(`popup-css-source.js: ${Buffer.byteLength(popupCss)} bytes`);
 EOF
 
@@ -84,6 +89,7 @@ if [ -n "$PY" ]; then
 import os, sys, py_compile, xml.etree.ElementTree as ET
 root = sys.argv[1]
 py_compile.compile(os.path.join(root, "helper", "extract_pdf.py"), doraise=True)
+py_compile.compile(os.path.join(root, "helper", "find_highlight_rects.py"), doraise=True)
 ET.parse(os.path.join(root, "plugin", "prefs.xhtml"))
 ET.parse(os.path.join(root, "plugin", "agent-zotero", "prefs", "preferences.xhtml"))
 print("Python and both preference XHTML files OK.")
@@ -120,6 +126,16 @@ const child = spawn(process.execPath, [path.join(process.env.ROOT, 'bridge/zoter
 });
 const t0 = Date.now();
 let buf = '';
+const timer = setTimeout(() => {
+  child.kill();
+  console.error('ERROR: tools/list handshake probe timed out');
+  process.exit(1);
+}, 15000);
+child.on('error', (err) => {
+  clearTimeout(timer);
+  console.error('ERROR: failed to spawn bridge probe:', err.message);
+  process.exit(1);
+});
 child.stdout.on('data', (d) => {
   buf += d.toString('utf8');
   let i;
@@ -130,6 +146,7 @@ child.stdout.on('data', (d) => {
     let msg;
     try { msg = JSON.parse(line); } catch { continue; }
     if (msg.id === 2) {
+      clearTimeout(timer);
       const bytes = Buffer.byteLength(JSON.stringify(msg.result));
       console.log(`tools/list: ${msg.result.tools.length} tools, ${bytes} bytes (~${Math.round(bytes / 4)} tokens), handshake ${Date.now() - t0}ms`);
       child.kill();
@@ -145,7 +162,7 @@ mkdir -p "$ROOT/build"
 rm -f "$ROOT/build/zotero-agent-zotero.xpi"
 cd "$ROOT/plugin"
 if command -v zip >/dev/null 2>&1; then
-  zip -q -r -X "$ROOT/build/zotero-agent-zotero.xpi" . -x "*.DS_Store" -x "*/.*" -x "clients.json"
+  zip -q -r -X "$ROOT/build/zotero-agent-zotero.xpi" . -x "*.DS_Store" -x "*/.*" -x "._*" -x "*/._*" -x "clients.json"
 elif [ -n "$PY" ]; then
   PY_SRC="$(cygpath -w "$ROOT/plugin" 2>/dev/null || printf '%s' "$ROOT/plugin")"
   PY_DST="$(cygpath -w "$ROOT/build/zotero-agent-zotero.xpi" 2>/dev/null || printf '%s' "$ROOT/build/zotero-agent-zotero.xpi")"

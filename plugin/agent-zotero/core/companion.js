@@ -265,6 +265,8 @@
       sourcePassage: "当前原文：",
       translationPassage: "当前译文：",
       selectedText: "选中片段：",
+      selectedAnchorHeader: "【当前选中锚点】",
+      selectedAnchorRule: "仅基于当前选中片段回答，不要扩写无关段落。",
       testPrompt: "请只回复：CLI 连接成功",
       testSystemPrompt: "用一句简短中文回复。",
     };
@@ -486,7 +488,11 @@
     let savedUiLang = String(Prefs.get("uiLang") || "").trim();
     if (!savedUiLang) {
       try {
-        savedUiLang = String(global.Zotero.Prefs.get("zotero-agent-mcp.uiLang") || "").trim();
+        savedUiLang = String(
+          global.ZoteroAgentPrefsStore
+            ? global.ZoteroAgentPrefsStore.getMcp("uiLang", "")
+            : global.Zotero.Prefs.get("zotero-agent-mcp.uiLang", false) || ""
+        ).trim();
       } catch (e) {}
     }
     const curTarget = String(Prefs.get("targetLang") || "简体中文").trim() || "简体中文";
@@ -665,7 +671,7 @@
     } catch (e) {}
   }
 
-  function batchBlocksForAiClean(blocks, maxChars = 32000) {
+  function batchBlocksForAiClean(blocks, maxChars = 6000) {
     const batches = [];
     let cur = [];
     let curLen = 0;
@@ -689,16 +695,16 @@
     return batches;
   }
 
-  async function runAiCleanInBackground(parent, itemKey, doc) {
-    if (!isServiceEnabled() || Prefs.get("autoCleanMarkdown") === false) return doc;
+  async function runAiCleanInBackground(parent, itemKey, doc, { force = false } = {}) {
+    if (!isServiceEnabled() || (!force && Prefs.get("autoCleanMarkdown") === false)) return doc;
     const MinerU = global.AgentZoteroMinerU;
     if (!MinerU || typeof MinerU.applyCleanOps !== "function" || !doc || !Array.isArray(doc.blocks)) {
       return doc;
     }
-    if ((doc.autoCleanedVersion || 0) >= AUTO_CLEAN_VERSION) return doc;
+    if (!force && (doc.autoCleanedVersion || 0) >= AUTO_CLEAN_VERSION) return doc;
     if (state.cleanJobs.has(itemKey)) return state.cleanJobs.get(itemKey);
 
-    const batches = batchBlocksForAiClean(doc.blocks, 32000);
+    const batches = batchBlocksForAiClean(doc.blocks, 6000);
     if (!batches.length) {
       const marked = Object.assign({}, doc, { autoCleanedVersion: AUTO_CLEAN_VERSION });
       await Cache.writeJSON(itemKey, "doc.json", marked);
@@ -707,6 +713,7 @@
     }
 
     const job = (async () => {
+      let cleanStateCleared = false;
       try {
         if (!(await Cache.readJSON(itemKey, "doc.raw.json", null))) {
           await Cache.writeJSON(itemKey, "doc.raw.json", doc);
@@ -717,55 +724,111 @@
         let totalApplied = 0;
         const mergedInto = new Map(); // mergedId -> targetId (from confirmed merge_next ops)
 
-        for (let bi = 0; bi < batches.length; bi++) {
-          emitToTab(itemKey, "status", {
-            text: batches.length > 1
-              ? `正在后台 AI 全篇精校（第 ${bi + 1}/${batches.length} 批）…`
-              : "正在后台 AI 全篇精校…",
-          });
-          pushBgStatusToPanel(parent, "后台 AI 精校原文…");
-          const payload = batches[bi].join("\n\n");
-          const res = await Runner.run({
-            prompt: `${Constants.CLEAN_DOC_PROMPT}\n\n【待检文档块】\n${payload}`,
-            systemPrompt: "你是严谨的学术 Markdown 全篇结构与格式精校器，只输出合法 JSON 数组。",
-            prefs,
-            modelOverride: getEffectiveModel(prefs, activeBackend),
-            thinkingOverride: getEffectiveThinking(prefs, activeBackend),
-          });
-          const raw = String(res.text || "").trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
-          const sIdx = raw.indexOf("[");
-          const eIdx = raw.lastIndexOf("]");
-          if (sIdx !== -1 && eIdx > sIdx) {
+        const rawConc = parseInt(prefs.repairConcurrency, 10);
+        const concurrency = Math.max(
+          1,
+          Math.min(50, Number.isFinite(rawConc) ? rawConc : 20, batches.length || 1),
+        );
+        const batchResults = new Array(batches.length).fill(null);
+        let completedBatches = 0;
+        let nextBatchIdx = 0;
+
+        emitToTab(itemKey, "clean-state", { cleaning: true });
+        emitToTab(itemKey, "status", {
+          text: batches.length > 1
+            ? `正在后台并行 AI 全篇精校（0/${batches.length} 批）…`
+            : "正在后台 AI 全篇精校…",
+        });
+        pushBgStatusToPanel(parent, "后台 AI 精校原文…");
+
+        const ctrl = new global.AbortController();
+        const cleanRunKey = `clean:${itemKey}`;
+        state.activeRuns.set(cleanRunKey, ctrl);
+        let failedBatches = 0;
+        const cleanWorkers = Array.from({ length: Math.min(20, concurrency) }, async () => {
+          while (!ctrl.signal.aborted) {
+            const bi = nextBatchIdx++;
+            if (bi >= batches.length) break;
+            const payload = batches[bi].join("\n\n");
             try {
-              const ops = JSON.parse(raw.slice(sIdx, eIdx + 1));
-              const prevIds = new Set((workingDoc.blocks || []).map((b) => b.id));
-              const patched = MinerU.applyCleanOps(workingDoc, ops);
-              if (patched.applied > 0) {
-                const nextIds = new Set((patched.doc.blocks || []).map((b) => b.id));
-                const droppedInBatch = new Set();
-                for (const op of Array.isArray(ops) ? ops : []) {
-                  if (!op || !op.action || !op.id) continue;
-                  if (op.action === "drop") {
-                    droppedInBatch.add(op.id);
-                  } else if (
-                    op.action === "merge_next" &&
-                    op.next_id &&
-                    !droppedInBatch.has(op.next_id) &&
-                    prevIds.has(op.next_id) &&
-                    !nextIds.has(op.next_id)
-                  ) {
-                    mergedInto.set(op.next_id, op.id);
-                  }
-                }
-                workingDoc = patched.doc;
-                totalApplied += patched.applied;
-                await appendRepairHistory(itemKey, activeBackend, ops);
+              const res = await Runner.run({
+                prompt: `${Constants.CLEAN_DOC_PROMPT}\n\n【待检文档块】\n${payload}`,
+                systemPrompt: "你是严谨的学术 Markdown 全篇结构与格式精校器，只输出合法 JSON 数组。",
+                prefs,
+                modelOverride: getEffectiveModel(prefs, activeBackend),
+                thinkingOverride: getEffectiveThinking(prefs, activeBackend),
+                signal: ctrl.signal,
+                cleanupSession: false,
+              });
+              if (res && res.sessionId) {
+                queueEphemeralCliSession(itemKey, res.backend || activeBackend, res.sessionId);
               }
-            } catch (e) {}
+              const raw = String(res.text || "").trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+              const sIdx = raw.indexOf("[");
+              const eIdx = raw.lastIndexOf("]");
+              if (sIdx !== -1 && eIdx > sIdx) {
+                const parsedOps = JSON.parse(raw.slice(sIdx, eIdx + 1));
+                if (Array.isArray(parsedOps)) batchResults[bi] = parsedOps;
+                else failedBatches++;
+              } else {
+                failedBatches++;
+              }
+            } catch (e) {
+              if (!ctrl.signal.aborted) failedBatches++;
+            }
+            completedBatches++;
+            emitToTab(itemKey, "status", {
+              text: batches.length > 1
+                ? `正在后台并行 AI 全篇精校（${completedBatches}/${batches.length} 批）…`
+                : "正在后台 AI 全篇精校…",
+            });
+          }
+        });
+        try {
+          await Promise.all(cleanWorkers);
+        } finally {
+          if (state.activeRuns.get(cleanRunKey) === ctrl) {
+            state.activeRuns.delete(cleanRunKey);
           }
         }
+        if (ctrl.signal.aborted) return;
 
-        const nextDoc = Object.assign({}, workingDoc, { autoCleanedVersion: AUTO_CLEAN_VERSION });
+        // Apply returned ops deterministically in original batch order
+        for (let bi = 0; bi < batchResults.length; bi++) {
+          const ops = batchResults[bi];
+          if (!Array.isArray(ops) || !ops.length) continue;
+          try {
+            const prevIds = new Set((workingDoc.blocks || []).map((b) => b.id));
+            const patched = MinerU.applyCleanOps(workingDoc, ops);
+            if (patched.applied > 0) {
+              const nextIds = new Set((patched.doc.blocks || []).map((b) => b.id));
+              const droppedInBatch = new Set();
+              for (const op of ops) {
+                if (!op || !op.action || !op.id) continue;
+                if (op.action === "drop") {
+                  droppedInBatch.add(op.id);
+                } else if (
+                  op.action === "merge_next" &&
+                  op.next_id &&
+                  !droppedInBatch.has(op.next_id) &&
+                  prevIds.has(op.next_id) &&
+                  !nextIds.has(op.next_id)
+                ) {
+                  mergedInto.set(op.next_id, op.id);
+                }
+              }
+              workingDoc = patched.doc;
+              totalApplied += patched.applied;
+              await appendRepairHistory(itemKey, activeBackend, ops);
+            }
+          } catch (e) {}
+        }
+
+        const nextDoc = Object.assign(
+          {},
+          workingDoc,
+          failedBatches === 0 ? { autoCleanedVersion: AUTO_CLEAN_VERSION, aiCleanedAt: new Date().toISOString() } : {},
+        );
         await Cache.writeJSON(itemKey, "doc.json", nextDoc);
         const citeIndex = cacheDocAndIndex(itemKey, nextDoc);
         if (totalApplied > 0) {
@@ -795,11 +858,13 @@
                   return null;
                 };
                 for (const mergedId of sortedMergedIds) {
-                  if (!Object.prototype.hasOwnProperty.call(nextTr, mergedId) || validIds.has(mergedId)) continue;
-                  const mergedVal = String(nextTr[mergedId] || "").trim();
+                  if (mergedId.startsWith("_") || !Object.prototype.hasOwnProperty.call(nextTr, mergedId) || validIds.has(mergedId)) continue;
+                  const mergedRaw = nextTr[mergedId];
+                  const mergedVal = typeof mergedRaw === "string" ? mergedRaw.trim() : (mergedRaw && typeof mergedRaw === "object" ? String(mergedRaw.text || mergedRaw.translation || "").trim() : "");
                   const finalTarget = resolveTarget(mergedId);
                   if (mergedVal && finalTarget) {
-                    const curTargetVal = String(nextTr[finalTarget] || "").trim();
+                    const curRaw = nextTr[finalTarget];
+                    const curTargetVal = typeof curRaw === "string" ? curRaw.trim() : (curRaw && typeof curRaw === "object" ? String(curRaw.text || curRaw.translation || "").trim() : "");
                     if (!curTargetVal) {
                       nextTr[finalTarget] = mergedVal;
                     } else if (!curTargetVal.includes(mergedVal)) {
@@ -827,6 +892,8 @@
               }
             } catch (e) {}
           }
+          cleanStateCleared = true;
+          emitToTab(itemKey, "clean-state", { cleaning: false });
           emitToTab(itemKey, "doc-ready", nextDoc);
           if (syncedTr) {
             const translatableNext = nextDoc.blocks.filter((b) => Chunker.isTranslatableBlock(b));
@@ -842,17 +909,29 @@
             pushAgentPanelUpdate(parent, null, { citeIndex });
           }
           syncFulltextNoteIfEnabled(parent, itemKey, nextDoc, syncedTr, null, { forceDoc: true }).catch(() => {});
+        } else if (failedBatches > 0) {
+          cleanStateCleared = true;
+          emitToTab(itemKey, "clean-state", { cleaning: false });
+          emitToTab(itemKey, "status", { text: "AI 精校未完成（部分批次异常，可在菜单重试）" });
         } else {
-          emitToTab(itemKey, "status", { text: "" });
+          cleanStateCleared = true;
+          emitToTab(itemKey, "clean-state", { cleaning: false });
+          emitToTab(itemKey, "status", { text: "AI 精校完成（版面良好，无需修改）" });
         }
         pushBgStatusToPanel(parent, "已就绪");
         return nextDoc;
       } catch (e) {
         try { global.Zotero.logError(e); } catch (_) {}
-        emitToTab(itemKey, "status", { text: "" });
+        cleanStateCleared = true;
+        emitToTab(itemKey, "clean-state", { cleaning: false });
+        emitToTab(itemKey, "status", { text: "AI 精校失败（可在更多菜单重试）" });
         return doc;
       } finally {
         if (state.cleanJobs.get(itemKey) === job) state.cleanJobs.delete(itemKey);
+        if (!cleanStateCleared) emitToTab(itemKey, "clean-state", { cleaning: false });
+        if ((!state.translateJobs || !state.translateJobs.has(itemKey)) && typeof flushEphemeralCliSessions === "function") {
+          flushEphemeralCliSessions(itemKey).catch(() => {});
+        }
       }
     })();
 
@@ -1040,6 +1119,7 @@
           st.restoredTables > 0 ||
           st.splitRefs > 0 ||
           st.removedWatermarks > 0 ||
+          st.normalizedText > 0 ||
           st.fixedRefTypes > 0),
     );
     if (changed) {
@@ -1133,14 +1213,18 @@
           repaired !== cached ||
           (Exporter && typeof Exporter.hasCacheJSONAttachment === "function" && !Exporter.hasCacheJSONAttachment(parent))
         ) {
-          syncFulltextNoteIfEnabled(parent, itemKey, repaired).catch(() => {});
+          syncFulltextNoteIfEnabled(parent, itemKey, repaired, null, null, { forceDoc: repaired !== cached }).catch(() => {});
         }
         if (Prefs.get("autoCleanMarkdown") !== false && !((repaired.autoCleanedVersion || 0) >= AUTO_CLEAN_VERSION)) {
           runAiCleanInBackground(parent, itemKey, repaired).catch(() => {});
         }
         return repaired;
       }
-      if (cached && mode === "mineru" && hasMineruKey) {
+      if (cached && String(cached.engine || "") !== "mineru") {
+        state.docMemory.delete(itemKey);
+        cached = null;
+      }
+      if (cached && mode === "mineru" && hasMineruKey && !PdfParser.isCacheCompatible(cached, mode, hasMineruKey)) {
         state.docMemory.delete(itemKey);
       }
     }
@@ -1227,6 +1311,7 @@
     state.activeRuns.set(runKey, ctrl);
 
     const job = (async () => {
+      let cleanStateCleared = false;
       try {
         let activeDoc = doc;
         // Wait for any in-flight AI clean job before translating so we operate on the latest cleaned blocks
@@ -1255,6 +1340,39 @@
         const prefs = Prefs.getAll();
         const { trFile, glFile } = getLangCacheFiles(prefs.targetLang);
         if (shouldSkipTranslationForDoc(activeDoc, prefs.targetLang)) {
+          // Even for same-language papers (e.g. Chinese -> Chinese), still honor translateGlossaryFirst
+          // using GLOSSARY_ZH_PROMPT so key concepts are extracted when the user checked the option.
+          if (prefs.translateGlossaryFirst) {
+            const existingGl = (await Cache.readJSON(itemKey, glFile, [])) || [];
+            if (!existingGl.length) {
+              emitToTab(itemKey, "status", { text: "正在提取核心概念术语表…" });
+              pushBgStatusToPanel(parent, "后台提取术语表…");
+              try {
+                const g = await Chunker.extractGlossary({
+                  blocks: activeDoc.blocks,
+                  runner: Runner,
+                  prefs,
+                  signal: ctrl.signal,
+                  onProgress: ({ done, total }) => {
+                    const msg = total > 1
+                      ? `正在后台并行提取核心概念（${done}/${total} 批）…`
+                      : "正在提取核心概念术语表…";
+                    emitToTab(itemKey, "status", { text: msg });
+                    pushBgStatusToPanel(parent, msg);
+                  },
+                });
+                if (g.length) {
+                  await Cache.writeJSON(itemKey, glFile, g);
+                  emitToTab(itemKey, "glossary", g);
+                  syncFulltextNoteIfEnabled(parent, itemKey, activeDoc, {}, g, { cacheOnly: true }).catch(() => {});
+                }
+              } catch (e) {
+                if (e && e.name === "AbortError") throw e;
+              } finally {
+                emitToTab(itemKey, "status", { text: "" });
+              }
+            }
+          }
           pushBgStatusToPanel(parent, "已就绪");
           return { translations: {}, done: 0, total: 0, skippedChinese: true };
         }
@@ -1269,6 +1387,7 @@
           let cleanedExisting = existing;
           let prunedNow = false;
           for (const k of Object.keys(existing)) {
+            if (k.startsWith("_")) continue;
             if (!validIdsNow.has(k)) {
               if (!prunedNow) cleanedExisting = Object.assign({}, existing);
               delete cleanedExisting[k];
@@ -1292,6 +1411,16 @@
               runner: Runner,
               prefs,
               signal: ctrl.signal,
+              onSessionCreated: (backend, sid) => {
+                if (typeof queueEphemeralCliSession === "function") queueEphemeralCliSession(itemKey, backend, sid);
+              },
+              onProgress: ({ done, total }) => {
+                const msg = total > 1
+                  ? `正在后台并行提取术语表（${done}/${total} 批）…`
+                  : "正在提取专业术语表以确保全篇译法统一…";
+                emitToTab(itemKey, "status", { text: msg });
+                pushBgStatusToPanel(parent, msg);
+              },
             });
             if (g.length) {
               cachedGlossary = g;
@@ -1312,6 +1441,9 @@
           prefs,
           signal: ctrl.signal,
           force,
+          onSessionCreated: (backend, sid) => {
+            if (typeof queueEphemeralCliSession === "function") queueEphemeralCliSession(itemKey, backend, sid);
+          },
           onProgress: (info) => {
             state.translateProgress.set(itemKey, info);
             emitToTab(itemKey, "translate-progress", info);
@@ -1413,6 +1545,9 @@
         if (state.translateJobs.get(itemKey) === job) {
           state.translateJobs.delete(itemKey);
         }
+        if ((!state.cleanJobs || !state.cleanJobs.has(itemKey)) && typeof flushEphemeralCliSessions === "function") {
+          flushEphemeralCliSessions(itemKey).catch(() => {});
+        }
       }
     })();
 
@@ -1420,21 +1555,42 @@
     return job;
   }
 
+  const _prepareJobs = new Map();
+
   function ensurePreparedInBackground(parent, attachment) {
     if (!isServiceEnabled() || !parent || !attachment) return;
     if (typeof attachment.getFilePathAsync !== "function") return;
     const itemKey = parent.key;
-    (async () => {
+    if (_prepareJobs.has(itemKey)) return _prepareJobs.get(itemKey);
+    const job = (async () => {
       let failed = false;
       try {
+        // 1. Parse (MinerU only; deduplicated via state.parseJobs)
         const doc = await ensureParseJob(parent, attachment, { force: false });
-        if (doc && Array.isArray(doc.blocks) && doc.blocks.length && Prefs.get("autoTranslateOnOpen") !== false) {
-          await ensureTranslateJob(parent, doc, { force: false, background: true });
+        if (!doc || !Array.isArray(doc.blocks) || !doc.blocks.length) return doc;
+
+        // 2. Clean sequentially BEFORE translation when autoCleanMarkdown is enabled
+        let activeDoc = doc;
+        if (Prefs.get("autoCleanMarkdown") !== false && !((activeDoc.autoCleanedVersion || 0) >= AUTO_CLEAN_VERSION)) {
+          try {
+            await runAiCleanInBackground(parent, itemKey, activeDoc);
+            const refreshed = state.docMemory.get(itemKey) || (await Cache.readJSON(itemKey, "doc.json", null));
+            if (refreshed && Array.isArray(refreshed.blocks) && refreshed.blocks.length) {
+              activeDoc = refreshed;
+            }
+          } catch (_) {}
         }
+
+        // 3. Auto-translate sequentially on the cleaned document when autoTranslateOnOpen is enabled
+        if (Prefs.get("autoTranslateOnOpen") !== false) {
+          await ensureTranslateJob(parent, activeDoc, { force: false, background: true });
+        }
+        return activeDoc;
       } catch (e) {
         failed = true;
         try { global.Zotero.logError(e); } catch (_) {}
       } finally {
+        _prepareJobs.delete(itemKey);
         if (
           !failed &&
           !state.parseJobs.has(itemKey) &&
@@ -1446,6 +1602,8 @@
         }
       }
     })();
+    _prepareJobs.set(itemKey, job);
+    return job;
   }
 
   function isPdfFileAttachment(att) {
@@ -1475,7 +1633,7 @@
         const meta = Exporter.getFulltextNoteMeta(parent);
         if (meta) {
           if (meta.mineruSkipReason) return true;
-          if (meta.blocksCount > 0 || meta.totalPages > 0) return true;
+          if (String(meta.engine || "") === "mineru" && (meta.blocksCount > 0 || meta.totalPages > 0)) return true;
         }
       } else if (typeof Exporter.hasFulltextNote === "function" && Exporter.hasFulltextNote(parent)) {
         return true;
@@ -2181,17 +2339,26 @@
       const tmpDir = global.PathUtils.join(Cache.getRootDir(), "_tmp");
       await Cache.ensureDir(tmpDir);
       const cfgPath = global.PathUtils.join(tmpDir, `zotero-agent-${mode}.mcp.json`);
+      const env = { ZOTERO_AGENT_URL: info.baseUrl };
+      // Only embedded companion CLI in core/full mode triggers Zotero popup confirmation for destructive deletes
+      if (mode === "core" || mode === "full") {
+        env.ZOTERO_AGENT_COMPANION_CONFIRM = "1";
+      }
       const cfg = {
         mcpServers: {
           "zotero-agent": {
             type: "stdio",
             command: info.nodePath,
             args: [info.bridgePath, `--tools=${mode}`],
-            env: { ZOTERO_AGENT_URL: info.baseUrl },
+            env,
           },
         },
       };
-      await global.IOUtils.writeUTF8(cfgPath, JSON.stringify(cfg, null, 2));
+      if (global.ZoteroAgentPlatform && typeof global.ZoteroAgentPlatform.atomicWriteUTF8 === "function") {
+        await global.ZoteroAgentPlatform.atomicWriteUTF8(cfgPath, JSON.stringify(cfg, null, 2));
+      } else {
+        await global.IOUtils.writeUTF8(cfgPath, JSON.stringify(cfg, null, 2));
+      }
       return cfgPath;
     } catch (e) {
       return "";
@@ -2513,7 +2680,7 @@
     try {
       const mcp = global.Zotero && global.Zotero.AgentMCP;
       if (!mcp) return { installed: false, enabled: false, version: "" };
-      const en = global.Zotero.Prefs.get("zotero-agent-mcp.enabled", true);
+      const en = global.Zotero.Prefs.get("zotero-agent-mcp.enabled", false);
       return {
         installed: true,
         enabled: en !== false,
@@ -2640,6 +2807,59 @@
     return data;
   }
 
+  function collectProtectedCliSessionIds() {
+    const ids = new Set();
+    try {
+      for (const data of state.sessionsMemory.values()) {
+        for (const s of (data && Array.isArray(data.sessions) ? data.sessions : [])) {
+          for (const rec of (s && Array.isArray(s.cliSessions) ? s.cliSessions : [])) {
+            if (rec && rec.sessionId) ids.add(String(rec.sessionId).trim());
+          }
+        }
+      }
+    } catch (e) {}
+    return ids;
+  }
+
+  function queueEphemeralCliSession(itemKey, backend, sessionId) {
+    const sid = String(sessionId || "").trim();
+    if (!itemKey || !sid || !backend) return;
+    if (!state.pendingCleanupSessions) state.pendingCleanupSessions = new Map();
+    if (!state.pendingCleanupSessions.has(itemKey)) {
+      state.pendingCleanupSessions.set(itemKey, []);
+    }
+    const list = state.pendingCleanupSessions.get(itemKey);
+    if (!list.some((x) => x.backend === backend && x.sessionId === sid)) {
+      list.push({ backend, sessionId: sid });
+    }
+  }
+
+  async function flushEphemeralCliSessions(itemKey) {
+    if ((state.cleanJobs && state.cleanJobs.has(itemKey)) || (state.translateJobs && state.translateJobs.has(itemKey))) return;
+    const protectedIds = collectProtectedCliSessionIds();
+    const rawList = (state.pendingCleanupSessions && state.pendingCleanupSessions.get(itemKey)) || [];
+    if (state.pendingCleanupSessions) state.pendingCleanupSessions.delete(itemKey);
+    const toDelete = rawList.filter((r) => r && r.sessionId && !protectedIds.has(r.sessionId));
+    try {
+      if (toDelete.length && typeof Runner.cleanupCliSessions === "function") {
+        await Runner.cleanupCliSessions(toDelete);
+      }
+      if (typeof Runner.cleanupStaleTmpSessions === "function") {
+        await Runner.cleanupStaleTmpSessions(protectedIds);
+      }
+    } catch (e) {}
+    // Single delayed retry so Magpie's async turns.jsonl flush is also caught
+    if (toDelete.length && typeof Runner.cleanupCliSessions === "function" && typeof global.setTimeout === "function") {
+      global.setTimeout(() => {
+        const freshProtected = collectProtectedCliSessionIds();
+        const retryList = toDelete.filter((r) => r && r.sessionId && !freshProtected.has(r.sessionId));
+        if (retryList.length) {
+          Runner.cleanupCliSessions(retryList).catch(() => {});
+        }
+      }, 1500);
+    }
+  }
+
   async function saveSessions(itemKey, data) {
     const trimmed = {
       activeId: data.activeId,
@@ -2648,6 +2868,7 @@
         title: s.title || "对话 1",
         customTitle: Boolean(s.customTitle),
         messages: (s.messages || []).slice(-60),
+        cliSessions: Array.isArray(s.cliSessions) ? s.cliSessions.slice(-40) : [],
         createdAt: s.createdAt || Date.now(),
         updatedAt: s.updatedAt || Date.now(),
       })),
@@ -2665,6 +2886,7 @@
       customTitle: Boolean(s.customTitle),
       streaming: state.activeRuns.has(`sb:${itemKey}:${s.id}`),
       msgCount: Array.isArray(s.messages) ? s.messages.length : 0,
+      cliSessionCount: Array.isArray(s.cliSessions) ? s.cliSessions.length : 0,
     }));
   }
 
@@ -2893,23 +3115,41 @@
     return false;
   }
 
+  const _darkObsByDoc = new WeakMap();
   function syncDarkAttr(doc, el) {
     if (!doc || !el) return;
-    const apply = () => {
+    const applyOne = (node) => {
       try {
-        el.setAttribute("data-az-dark", isReaderDocDark(doc) ? "1" : "0");
+        node.setAttribute("data-az-dark", isReaderDocDark(doc) ? "1" : "0");
       } catch (e) {}
     };
-    apply();
+    applyOne(el);
     try {
       const root = doc.documentElement;
-      if (!root || el.dataset.azObs) return;
-      const win = doc.defaultView;
-      const MO = (win && win.MutationObserver) || global.MutationObserver;
-      if (!MO) return;
-      el.dataset.azObs = "1";
-      const obs = new MO(apply);
-      obs.observe(root, { attributes: true, attributeFilter: ["data-color-scheme", "class", "data-theme"] });
+      if (!root) return;
+      let rec = _darkObsByDoc.get(doc);
+      if (!rec) {
+        const win = doc.defaultView;
+        const MO = (win && win.MutationObserver) || global.MutationObserver;
+        if (!MO) return;
+        const targets = new Set();
+        const obs = new MO(() => {
+          const isDark = isReaderDocDark(doc) ? "1" : "0";
+          for (const node of Array.from(targets)) {
+            if (!node || !node.isConnected) {
+              targets.delete(node);
+              continue;
+            }
+            try {
+              node.setAttribute("data-az-dark", isDark);
+            } catch (e) {}
+          }
+        });
+        obs.observe(root, { attributes: true, attributeFilter: ["data-color-scheme", "class", "data-theme"] });
+        rec = { obs, targets };
+        _darkObsByDoc.set(doc, rec);
+      }
+      rec.targets.add(el);
     } catch (e) {}
   }
 
@@ -3360,6 +3600,16 @@
       activeSessionId: sessionData.activeId,
     });
 
+    let lastPushTs = 0;
+    let pushTimer = null;
+    let hadFirstText = false;
+    const clearPushTimer = () => {
+      if (pushTimer) {
+        global.clearTimeout(pushTimer);
+        pushTimer = null;
+      }
+    };
+
     try {
       const isVirtual = Boolean(parent.isVirtualScope);
       let parsedDoc = isVirtual
@@ -3369,16 +3619,18 @@
         parsedDoc = await maybeRepairCachedDoc(parent, itemKey, parsedDoc);
         cacheDocAndIndex(itemKey, parsedDoc);
       }
-      if (!isVirtual && !parsedDoc && attachment && (isSummary || prefs.includeFulltextContext !== false)) {
-        try {
-          parsedDoc = await ensureParseJob(parent, attachment, { force: false });
-        } catch (e) {
-          parsedDoc = null;
+      // Share the single unified parse -> clean -> translate pipeline (never launch a competing uncleaned translate job)
+      if (!isVirtual && attachment && (isSummary || prefs.includeFulltextContext !== false || Prefs.get("autoTranslateOnOpen") !== false)) {
+        if (!parsedDoc) {
+          try {
+            parsedDoc = await ensureParseJob(parent, attachment, { force: false });
+          } catch (e) {
+            parsedDoc = null;
+          }
         }
-      }
-      // Ensure background translation runs automatically alongside companion reading when enabled
-      if (!isVirtual && parsedDoc && attachment && Prefs.get("autoTranslateOnOpen") !== false) {
-        ensureTranslateJob(parent, parsedDoc, { force: false, background: true }).catch(() => {});
+        if (parsedDoc) {
+          ensurePreparedInBackground(parent, attachment);
+        }
       }
       const citeIndex = isVirtual
         ? { isVirtualScope: true, blocks: {}, pageToBlock: {}, order: [], totalPages: 0 }
@@ -3455,15 +3707,6 @@
         fullPrompt = `${ctxPrefix}${historyText}${getCitationContract(promptLang, { virtualScope: isVirtual })}\n\n${focusAnchorBlock}${promptLabels.currentQuestionHeader}\n${question}`;
       }
 
-      let lastPushTs = 0;
-      let pushTimer = null;
-      let hadFirstText = false;
-      const clearPushTimer = () => {
-        if (pushTimer) {
-          global.clearTimeout(pushTimer);
-          pushTimer = null;
-        }
-      };
       const schedulePanelPush = (statusText, immediate = false) => {
         if (!isActiveTab()) return;
         const now = Date.now();
@@ -3503,6 +3746,7 @@
         enableMcp,
         mcpConfigPath,
         mcpAccessMode: accessMode,
+        cleanupSession: false,
         onStatus: (status) => {
           asstMsg.statusText = status;
           const curUI = getUI();
@@ -3524,10 +3768,17 @@
           schedulePanelPush("输出中…", isFirst);
         },
       });
-      clearPushTimer();
       asstMsg.text = res.text;
       asstMsg.streaming = false;
       asstMsg.statusText = "";
+      if (res && res.sessionId) {
+        if (!Array.isArray(session.cliSessions)) session.cliSessions = [];
+        const b = String(res.backend || prefs.cliBackend || "claude").trim();
+        const sid = String(res.sessionId).trim();
+        if (sid && !session.cliSessions.some((x) => x && x.backend === b && x.sessionId === sid)) {
+          session.cliSessions.push({ backend: b, sessionId: sid, createdAt: Date.now() });
+        }
+      }
       await saveChat(itemKey, messages, session.id);
     } catch (err) {
       asstMsg.streaming = false;
@@ -3539,6 +3790,7 @@
       }
       await saveChat(itemKey, messages, session.id);
     } finally {
+      clearPushTimer();
       if (state.activeRuns.get(runKey) === ctrl) {
         state.activeRuns.delete(runKey);
       }
@@ -3866,25 +4118,34 @@
           activeSessionId: data.activeId,
         });
       },
-      async closeSession(sessionId) {
+      async closeSession(sessionId, opts = {}) {
         const item = getWinItem() || getActiveOpenReaderItem(win) || getSelectedCollectionOrLibraryContext(win);
         if (!item) return;
         const k = item.key;
         const data = await loadSessions(k);
         abortRun(`sb:${k}:${sessionId}`);
+        let removedCliSessions = [];
         if (data.sessions.length <= 1) {
+          removedCliSessions = Array.isArray(data.sessions[0].cliSessions) ? data.sessions[0].cliSessions.slice() : [];
           data.sessions[0].messages = [];
+          data.sessions[0].cliSessions = [];
           data.sessions[0].title = "对话 1";
           data.sessions[0].customTitle = false;
           data.activeId = data.sessions[0].id;
         } else {
           const idx = data.sessions.findIndex((s) => s.id === sessionId);
-          if (idx !== -1) data.sessions.splice(idx, 1);
+          if (idx !== -1) {
+            removedCliSessions = Array.isArray(data.sessions[idx].cliSessions) ? data.sessions[idx].cliSessions.slice() : [];
+            data.sessions.splice(idx, 1);
+          }
           if (!data.sessions.some((s) => s.id === data.activeId)) {
             data.activeId = data.sessions[Math.max(0, idx - 1)].id;
           }
         }
         await saveSessions(k, data);
+        if (opts && opts.deleteCliSessions && removedCliSessions.length && typeof Runner.cleanupCliSessions === "function") {
+          Runner.cleanupCliSessions(removedCliSessions).catch(() => {});
+        }
         const active = data.sessions.find((s) => s.id === data.activeId);
         const running = active ? state.activeRuns.has(`sb:${k}:${active.id}`) : false;
         pushAgentPanelUpdate(item, active ? active.messages || [] : [], {
@@ -3964,6 +4225,7 @@
           modelOverride: getEffectiveModel(prefs, activeBackend),
           thinkingOverride: "",
           enableMcp: false,
+          cleanupSession: true,
         });
         const cleanTitle = sanitizeSessionTitle(res && res.text, target.title || "对话 1");
         target.title = cleanTitle;
@@ -4717,99 +4979,29 @@
     try {
       const py = await Runner.resolveExecutable((prefs && prefs.pythonPath) || "python3");
       if (!py) return null;
-      const pageIndex = Math.max(0, (parseInt(pageNum, 10) || 1) - 1);
-      const pyCode = [
-        "import json, re, sys",
-        "import fitz",
-        "pdf_path, idx_s, quote, src = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]",
-        "doc = fitz.open(pdf_path)",
-        "idx = int(idx_s)",
-        "if idx < 0 or idx >= len(doc):",
-        "    print('')",
-        "    raise SystemExit(0)",
-        "page = doc[idx]",
-        "h = float(page.rect.height)",
-        "NORM_RE = re.compile(r'[a-z0-9\\u3400-\\u9fff]')",
-        "def norm_str(s):",
-        "    return ''.join(NORM_RE.findall((s or '').lower()))",
-        "rd = page.get_text('rawdict')",
-        "chars = []",
-        "boxes = []",
-        "for blk in rd.get('blocks', []):",
-        "    if blk.get('type') != 0: continue",
-        "    for line in blk.get('lines', []):",
-        "        for span in line.get('spans', []):",
-        "            for ch in span.get('chars', []):",
-        "                c = (ch.get('c') or '').lower()",
-        "                bb = ch.get('bbox')",
-        "                if not bb or not NORM_RE.match(c): continue",
-        "                chars.append(c)",
-        "                boxes.append(bb)",
-        "full = ''.join(chars)",
-        "def match_span(target):",
-        "    nt = norm_str(target)",
-        "    if len(nt) < 4 or not full: return None",
-        "    pos = full.find(nt)",
-        "    if pos != -1: return (pos, pos + len(nt))",
-        "    for k in (20, 14, 10, 7):",
-        "        if len(nt) < k: continue",
-        "        head = nt[:k]",
-        "        tail = nt[-k:]",
-        "        sp = full.find(head)",
-        "        if sp != -1:",
-        "            lim = min(len(full), sp + int(len(nt) * 1.45) + 45)",
-        "            ep = full.find(tail, sp + k // 2, lim)",
-        "            if ep != -1: return (sp, ep + k)",
-        "            return (sp, min(len(full), sp + len(nt)))",
-        "    step = 8",
-        "    for i in range(0, max(1, len(nt) - 10), step):",
-        "        seg = nt[i:i+12]",
-        "        if len(seg) < 6: continue",
-        "        sp = full.find(seg)",
-        "        if sp != -1: return (sp, min(len(full), sp + max(len(seg), min(len(nt), 80))))",
-        "    return None",
-        "def boxes_to_lines(sub_boxes):",
-        "    lines = []",
-        "    for bb in sub_boxes:",
-        "        x0, y0, x1, y1 = map(float, bb)",
-        "        cy = (y0 + y1) / 2.0",
-        "        if lines and abs(cy - lines[-1][4]) <= 6.5 and x0 >= lines[-1][0] - 25:",
-        "            l = lines[-1]",
-        "            l[0] = min(l[0], x0); l[1] = min(l[1], y0); l[2] = max(l[2], x1); l[3] = max(l[3], y1)",
-        "            l[4] = (l[1] + l[3]) / 2.0",
-        "        else:",
-        "            lines.append([x0, y0, x1, y1, cy])",
-        "    return lines",
-        "lines = []",
-        "span = match_span(quote) or (match_span(src) if src else None)",
-        "if span:",
-        "    lines = boxes_to_lines(boxes[span[0]:span[1]])",
-        "if not lines:",
-        "    hits = []",
-        "    for cand in (quote, src):",
-        "        if not cand: continue",
-        "        for cl in re.split(r'[，。；！？,.;\\n]+', cand):",
-        "            cl = cl.strip()",
-        "            if len(cl) >= 6:",
-        "                hits.extend(page.search_for(cl[:32]))",
-        "            if len(hits) >= 14: break",
-        "        if hits: break",
-        "    seen = set()",
-        "    for r in hits[:20]:",
-        "        key = (round(r.x0, 1), round(r.y0, 1), round(r.x1, 1), round(r.y1, 1))",
-        "        if key in seen: continue",
-        "        seen.add(key)",
-        "        lines.append([float(r.x0), float(r.y0), float(r.x1), float(r.y1), (float(r.y0)+float(r.y1))/2.0])",
-        "if not lines:",
-        "    print('')",
-        "    raise SystemExit(0)",
-        "pdf_rects = [[round(l[0], 2), round(h - l[3], 2), round(l[2], 2), round(h - l[1], 2)] for l in lines[:32]]",
-        "top_y = int(min(l[1] for l in lines))",
-        "print(json.dumps({'rects': pdf_rects, 'topOffset': top_y}))",
-      ].join("\n");
+      const binDir = global.PathUtils.join(Cache.getRootDir(), "_bin");
+      const scriptPath = global.PathUtils.join(binDir, "find_highlight_rects.py");
+      if (global.HIGHLIGHT_RECTS_SRC && global.IOUtils) {
+        try {
+          await global.IOUtils.makeDirectory(binDir, { ignoreExisting: true, createAncestors: true });
+          if (global.ZoteroAgentPlatform && typeof global.ZoteroAgentPlatform.writeIfChanged === "function") {
+            await global.ZoteroAgentPlatform.writeIfChanged(scriptPath, global.HIGHLIGHT_RECTS_SRC);
+          } else {
+            await global.IOUtils.writeUTF8(scriptPath, global.HIGHLIGHT_RECTS_SRC);
+          }
+        } catch (e) {}
+      }
+      const useExternalScript = global.IOUtils && (await global.IOUtils.exists(scriptPath));
+      const payload = JSON.stringify({
+        pdfPath,
+        pageNum: Math.max(1, parseInt(pageNum, 10) || 1),
+        quote: String(quote || "").slice(0, 1200),
+        sourceText: String(sourceText || "").slice(0, 1800),
+      });
       const res = await Runner.runRawProcess({
         command: py,
-        args: ["-c", pyCode, pdfPath, String(pageIndex), String(quote || "").slice(0, 1200), String(sourceText || "").slice(0, 1800)],
+        args: useExternalScript ? [scriptPath] : ["-c", "import json,re,sys,fitz; d=json.loads(sys.stdin.buffer.read().decode('utf-8','replace') or '{}'); p=d.get('pdfPath',''); idx=max(0,int(d.get('pageNum') or 1)-1); q=(d.get('quote') or '')[:1200]; s=(d.get('sourceText') or '')[:1800];\nwith fitz.open(p) as doc:\n pg=doc[idx] if idx<len(doc) else None; h=float(pg.rect.height) if pg else 0; hits=[]\n if pg:\n  for cand in (q,s):\n   if not cand: continue\n   for cl in re.split(r'[，。；！？,.;\\n]+',cand):\n    if len(cl.strip())>=6: hits.extend(pg.search_for(cl.strip()[:32]))\n    if len(hits)>=14: break\n   if hits: break\n out={'rects':[[round(r.x0,2),round(h-r.y1,2),round(r.x1,2),round(h-r.y0,2)] for r in hits[:20]],'topOffset':int(min(r.y0 for r in hits[:20]))} if hits else None; sys.stdout.write(json.dumps(out) if out else '')"],
+        stdinText: payload,
         timeoutMs: 5500,
       });
       if (res.exitCode !== 0) return null;
@@ -4992,8 +5184,21 @@
     } catch (e) {}
     const parsed = Number(rawWidth);
     if (!isWindowsHost()) {
-      // macOS / non-Windows: allow up to half the window width (50%).
-      const maxAllowed = Math.max(280, Math.floor(winW * 0.5));
+      // macOS / non-Windows: allow up to half the window width (50%),
+      // but always leave room for Zotero's library/items panes AND open #zotero-context-pane (incl. its icon rail).
+      const contextPane = (() => {
+        try { return win && win.document && win.document.getElementById("zotero-context-pane"); } catch (e) { return null; }
+      })();
+      const contextOpen = Boolean(
+        contextPane &&
+        !contextPane.collapsed &&
+        contextPane.getAttribute("collapsed") !== "true"
+      );
+      // Since #zotero-context-pane & inner now allow min-width:0 shrinking, let the user drag freely
+      // up to 50% of window width while always keeping a sane floor for the main library/items area.
+      const minMainRoom = contextOpen ? 460 : 420;
+      const roomCap = Math.max(280, Math.floor(winW - minMainRoom));
+      const maxAllowed = Math.max(280, Math.min(Math.floor(winW * 0.5), roomCap));
       const base = Number.isFinite(parsed) && parsed > 0 ? parsed : 380;
       return Math.round(Math.max(280, Math.min(maxAllowed, base)));
     }
@@ -5064,7 +5269,7 @@
     splitter.setAttribute("orient", "horizontal");
     splitter.setAttribute("collapse", "none");
     splitter.setAttribute("collapsed", "true");
-    splitter.style.cssText = "width:6px;min-width:6px;flex:0 0 6px;position:relative;z-index:26;background:transparent;cursor:col-resize;border:0;border-left:1px solid rgba(127,127,127,0.16);margin:0;padding:0;box-sizing:border-box;";
+    splitter.style.cssText = "width:6px;min-width:6px;flex:0 0 6px;position:relative;z-index:2;background:transparent;cursor:col-resize;border:0;border-left:1px solid rgba(127,127,127,0.16);margin:0;padding:0;box-sizing:border-box;";
 
     panel = doc.createXULElement("vbox");
     panel.id = "az-agent-panel";
@@ -5073,7 +5278,7 @@
     panel.setAttribute("width", String(width));
     panel.style.cssText = isWin
       ? `min-width:260px;max-width:36vw;width:${width}px;flex:0 0 ${width}px;position:relative;z-index:25;isolation:isolate;margin:0;overflow:hidden;box-sizing:border-box;`
-      : `min-width:280px;max-width:50vw;width:${width}px;flex:0 0 ${width}px;overflow:hidden;box-sizing:border-box;`;
+      : `min-width:280px;max-width:50vw;width:${width}px;flex:0 0 ${width}px;position:relative;overflow:hidden;box-sizing:border-box;`;
 
     splitter.addEventListener("mouseenter", () => {
       splitter.style.background = "rgba(127, 127, 127, 0.22)";
@@ -5108,11 +5313,20 @@
         iframe.style.pointerEvents = prevPE || "";
         win.removeEventListener("mousemove", onMove, true);
         win.removeEventListener("mouseup", onUp, true);
+        win.removeEventListener("pointercancel", onUp, true);
+        win.removeEventListener("blur", onUp, true);
+        win.removeEventListener("keydown", onEsc, true);
         const minPersistW = isWindowsHost() ? 260 : 280;
         if (latestW >= minPersistW) Prefs.set("agentPanelWidth", latestW);
       };
+      const onEsc = (keyEv) => {
+        if (keyEv && keyEv.key === "Escape") onUp();
+      };
       win.addEventListener("mousemove", onMove, true);
       win.addEventListener("mouseup", onUp, true);
+      win.addEventListener("pointercancel", onUp, true);
+      win.addEventListener("blur", onUp, true);
+      win.addEventListener("keydown", onEsc, true);
     });
 
     const initTheme = resolveReadingTheme(win);
@@ -5120,8 +5334,104 @@
     const iframe = doc.createElementNS("http://www.w3.org/1999/xhtml", "iframe");
     iframe.id = "az-agent-iframe";
     iframe.setAttribute("flex", "1");
-    iframe.style.cssText = `width:100%;height:100%;border:0;display:block;flex:1;min-height:0;background:${initBg};opacity:0;transition:opacity 160ms ease;`;
+    iframe.style.cssText = `width:100%;max-width:100%;min-width:0;height:100%;border:0;display:block;flex:1;min-height:0;background:${initBg};opacity:0;transition:opacity 160ms ease;`;
     iframe.addEventListener("load", () => revealAgentIframe(iframe), true);
+
+    const onWinResize = () => {
+      try {
+        if (!panel || panel.getAttribute("collapsed") === "true") return;
+        const clamped = clampAgentPanelWidth(win, panel.getAttribute("width") || Prefs.get("agentPanelWidth"));
+        panel.style.width = `${clamped}px`;
+        panel.style.flexBasis = `${clamped}px`;
+        panel.setAttribute("width", String(clamped));
+      } catch (e) {}
+    };
+    if (win && typeof win.addEventListener === "function") {
+      win.addEventListener("resize", onWinResize);
+      const prevWinClean = state.windowCleanup.get(win) || [];
+      prevWinClean.push(() => {
+        try { win.removeEventListener("resize", onWinResize); } catch (e) {}
+      });
+      state.windowCleanup.set(win, prevWinClean);
+    }
+
+    // Symmetric right-side mutual exclusion:
+    // If the user manually opens Zotero's native right pane while 伴读 is open, auto-close 伴读
+    // so both panes never overlap in ANY order.
+    try {
+      const MO = (win && win.MutationObserver) || global.MutationObserver;
+      const onNativePaneMutate = () => {
+        try {
+          if (!isAgentPanelOpen(win)) return;
+          const zp = win.ZoteroPane;
+          const zcp = win.ZoteroContextPane;
+          const itemOpen = Boolean(zp && zp.itemPane && !zp.itemPane.collapsed);
+          const ctxOpen = Boolean(zcp && !zcp.collapsed);
+          if (itemOpen || ctxOpen) {
+            if (ps) {
+              ps.restoreItemPaneOnClose = false;
+              ps.restoreContextPaneOnClose = false;
+            }
+            closeAgentPanel(win);
+          } else {
+            onWinResize();
+          }
+        } catch (e) {}
+      };
+      if (MO) {
+        if (ctxBox) {
+          const ctxObs = new MO(onNativePaneMutate);
+          ctxObs.observe(ctxBox, { attributes: true, attributeFilter: ["collapsed", "hidden", "class"] });
+          const prevWinClean = state.windowCleanup.get(win) || [];
+          prevWinClean.push(() => {
+            try { ctxObs.disconnect(); } catch (e) {}
+          });
+          state.windowCleanup.set(win, prevWinClean);
+        }
+        const itemPaneEl = win.ZoteroPane && win.ZoteroPane.itemPane;
+        if (itemPaneEl && typeof itemPaneEl.nodeType === "number" && itemPaneEl !== ctxBox) {
+          const itemObs = new MO(onNativePaneMutate);
+          itemObs.observe(itemPaneEl, { attributes: true, attributeFilter: ["collapsed", "hidden", "class"] });
+          const prevWinClean = state.windowCleanup.get(win) || [];
+          prevWinClean.push(() => {
+            try { itemObs.disconnect(); } catch (e) {}
+          });
+          state.windowCleanup.set(win, prevWinClean);
+        }
+      }
+      const RO = (win && win.ResizeObserver) || global.ResizeObserver;
+      if (hostParent && RO) {
+        const ro = new RO(() => onWinResize());
+        ro.observe(hostParent);
+        const prevWinClean = state.windowCleanup.get(win) || [];
+        prevWinClean.push(() => {
+          try { ro.disconnect(); } catch (e) {}
+        });
+        state.windowCleanup.set(win, prevWinClean);
+      }
+    } catch (e) {}
+
+    // Ensure macOS flex row clips/shrinks cleanly without overlapping #az-agent-panel
+    try {
+      const CONTAIN_ID = "az-panel-contain-style";
+      if (!isWindowsHost() && doc && !doc.getElementById(CONTAIN_ID)) {
+        const cs = doc.createElementNS
+          ? doc.createElementNS("http://www.w3.org/1999/xhtml", "style")
+          : doc.createElement("style");
+        cs.id = CONTAIN_ID;
+        cs.textContent = [
+          "#az-agent-splitter { flex-shrink: 0 !important; }",
+          "#az-agent-panel { flex-shrink: 0 !important; min-width: 280px !important; }",
+        ].join("\n");
+        const target = doc.head || doc.documentElement;
+        if (target && typeof target.appendChild === "function") {
+          target.appendChild(cs);
+          registerWindowCleanup(win, () => {
+            try { cs.remove(); } catch (e) {}
+          });
+        }
+      }
+    } catch (e) {}
 
     const ps = getPanelState(win, true);
     const bridge = createAgentPanelBridge(win);
@@ -5356,6 +5666,22 @@
     }
     syncLibraryToolbarBtnState(win, true);
     applyHostFlexShrink(win.document, true);
+    // Clean right-side mutual exclusion covering BOTH Zotero 11 right panes:
+    //   - Library tab: ZoteroPane.itemPane
+    //   - Reader tab:  ZoteroContextPane
+    try {
+      const zp = win.ZoteroPane;
+      if (zp && zp.itemPane && !zp.itemPane.collapsed) {
+        if (ps) ps.restoreItemPaneOnClose = true;
+        zp.itemPane.collapsed = true;
+        if (typeof zp.updateLayoutConstraints === "function") zp.updateLayoutConstraints();
+      }
+      const zcp = win.ZoteroContextPane;
+      if (zcp && !zcp.collapsed) {
+        if (ps) ps.restoreContextPaneOnClose = true;
+        zcp.collapsed = true;
+      }
+    } catch (e) {}
     const wasCollapsed =
       Boolean(panel.collapsed) ||
       panel.getAttribute("collapsed") === "true" ||
@@ -5509,6 +5835,24 @@
         resetAgentPanelInlineStyles(panel);
         panel.style.width = `${curW}px`;
         panel.style.minWidth = isWindowsHost() ? "260px" : "280px";
+        // Restore whichever Zotero 11 right pane was auto-collapsed when 伴读 opened
+        if (ps && ps.restoreItemPaneOnClose) {
+          ps.restoreItemPaneOnClose = false;
+          try {
+            const zp = win.ZoteroPane;
+            if (zp && zp.itemPane) {
+              zp.itemPane.collapsed = false;
+              if (typeof zp.updateLayoutConstraints === "function") zp.updateLayoutConstraints();
+            }
+          } catch (e) {}
+        }
+        if (ps && ps.restoreContextPaneOnClose) {
+          ps.restoreContextPaneOnClose = false;
+          try {
+            const zcp = win.ZoteroContextPane;
+            if (zcp) zcp.collapsed = false;
+          } catch (e) {}
+        }
       }, 310);
       if (ps) ps.animTimer = timer;
       else state.agentPanelAnimTimer = timer;
@@ -5619,9 +5963,11 @@
       if (resetTimer) {
         try { global.clearTimeout(resetTimer); } catch (e) {}
       }
-      resetTimer = global.setTimeout(clearSuppress, 350);
+      // Safety reset only for abandoned drags; normal long-press clicks stay suppressed until release.
+      resetTimer = global.setTimeout(clearSuppress, 2000);
       action();
     });
+    btn.addEventListener("blur", clearSuppress);
     btn.addEventListener(secondaryEvent, (ev) => {
       if (ev && typeof ev.preventDefault === "function") ev.preventDefault();
       if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
@@ -5882,6 +6228,7 @@
           prompt: `${ctx}\n\n${getCitationContract(promptLang)}\n\n${getEffectiveSummaryPrompt()}`,
           systemPrompt: getEffectiveExplainSystemPrompt(prefs),
           prefs,
+          cleanupSession: true,
         });
         await Exporter.saveChildNote(parent, `全文导读：${getItemTitle(parent)}`, res.text);
         notify("Agent-Zotero", "导读卡片已保存为子笔记");
@@ -6223,6 +6570,9 @@
           .then((res) => {
             if (res && res.doc) {
               emitToTab(itemKey, "doc-ready", res.doc);
+              if (Prefs.get("autoCleanMarkdown") !== false && !((res.doc.autoCleanedVersion || 0) >= AUTO_CLEAN_VERSION)) {
+                runAiCleanInBackground(parent, itemKey, res.doc).catch(() => {});
+              }
             }
           })
           .catch(() => {});
@@ -6265,6 +6615,10 @@
           (cloudRes && cloudRes.doc) ||
           state.docMemory.get(itemKey) ||
           (await Cache.readJSON(itemKey, "doc.json", null));
+        // Strictly ignore non-MinerU legacy caches (PyMuPDF / pdftotext / Zotero index)
+        if (cachedDoc && String(cachedDoc.engine || "") !== "mineru") {
+          cachedDoc = null;
+        }
         if (cachedDoc && Array.isArray(cachedDoc.blocks)) {
           cachedDoc = await maybeRepairCachedDoc(parent, itemKey, cachedDoc);
           cacheDocAndIndex(itemKey, cachedDoc);
@@ -6302,11 +6656,18 @@
                 const translatable = (docForCheck && Array.isArray(docForCheck.blocks))
                   ? docForCheck.blocks.filter((b) => Chunker.isTranslatableBlock(b))
                   : [];
+                const trText = (v) =>
+                  global.ZoteroAgentLangUtils && typeof global.ZoteroAgentLangUtils.getTranslationText === "function"
+                    ? global.ZoteroAgentLangUtils.getTranslationText(v)
+                    : typeof v === "string" ? v.trim() : (v && typeof v === "object" ? String(v.text || v.translation || "").trim() : "");
                 emit("translate-done", {
                   translations: cachedTranslations,
-                  done: translatable.filter((b) => cachedTranslations[b.id] && String(cachedTranslations[b.id]).trim()).length,
+                  done: translatable.filter((b) => Boolean(trText(cachedTranslations[b.id]))).length,
                   total: translatable.length,
                 });
+              }
+              if (rf.includes("annotations-map.json")) {
+                broadcastAnnotationsForItem(parent, attachment).catch(() => {});
               }
             } catch (e) {}
           };
@@ -6344,6 +6705,7 @@
           quickPrompts: getEffectiveQuickPrompts(),
           detected,
           parsing: state.parseJobs.has(itemKey),
+          cleaning: state.cleanJobs.has(itemKey),
           translating: state.translateJobs.has(itemKey),
           translatePaused: state.pausedTranslateKeys.has(itemKey),
           translateProgress: state.translateProgress.get(itemKey) || null,
@@ -6383,56 +6745,19 @@
         return { doc: cleaned, stats: cleaned.cleanStats || {} };
       },
 
-      async cleanDocWithAgent() {
-        const MinerU = global.AgentZoteroMinerU;
-        if (!MinerU || typeof MinerU.findSuspiciousBlocks !== "function") {
-          throw new Error("精校模块未加载");
-        }
+      async cleanDocWithAgent({ force = true } = {}) {
         if (!cachedDoc) cachedDoc = await this.parsePDF();
         if (!cachedDoc) throw new Error("暂无已解析文档");
-        if (!(await Cache.readJSON(itemKey, "doc.raw.json", null))) {
-          await Cache.writeJSON(itemKey, "doc.raw.json", cachedDoc);
-        }
-        const suspects = MinerU.findSuspiciousBlocks(cachedDoc.blocks || []);
-        if (!suspects.length) {
-          return { doc: cachedDoc, applied: 0 };
-        }
-        const prefs = Prefs.getAll();
-        const activeBackend = prefs.cliBackend || "claude";
-        const payload = suspects
-          .map((b) => `[${b.id}] (p.${b.page}, ${b.type}) ${String(b.text || "").slice(0, 600)}`)
-          .join("\n\n");
-        const res = await Runner.run({
-          prompt: `${Constants.CLEAN_DOC_PROMPT}\n\n【疑似异常块】\n${payload}`,
-          systemPrompt: "你是严谨的学术 Markdown 结构校对工具，只输出合法 JSON 数组。",
-          prefs,
-          modelOverride: getEffectiveModel(prefs, activeBackend),
-          thinkingOverride: getEffectiveThinking(prefs, activeBackend),
-        });
-        const raw = String(res.text || "").trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
-        const sIdx = raw.indexOf("[");
-        const eIdx = raw.lastIndexOf("]");
-        if (sIdx === -1 || eIdx <= sIdx) return { doc: cachedDoc, applied: 0 };
-        let ops = [];
-        try {
-          ops = JSON.parse(raw.slice(sIdx, eIdx + 1));
-        } catch (e) {
-          return { doc: cachedDoc, applied: 0 };
-        }
-        const { doc: updated, applied } = MinerU.applyCleanOps(cachedDoc, ops);
-        if (applied > 0) {
+        const updated = await runAiCleanInBackground(parent, itemKey, cachedDoc, { force });
+        if (updated && Array.isArray(updated.blocks)) {
           cachedDoc = updated;
-          await Cache.writeJSON(itemKey, "doc.json", updated);
-          cacheDocAndIndex(itemKey, updated);
-          emitToTab(itemKey, "doc-ready", updated);
-          broadcastAnnotationsForItem(parent, attachment).catch(() => {});
         }
-        return { doc: cachedDoc, applied };
+        return { doc: cachedDoc };
       },
 
       async extractGlossary() {
         if (!cachedDoc) cachedDoc = await this.parsePDF();
-        const runKey = `tr:${itemKey}`;
+        const runKey = `gl:${itemKey}`;
         abortRun(runKey);
         const ctrl = new global.AbortController();
         state.activeRuns.set(runKey, ctrl);
@@ -6444,12 +6769,19 @@
             runner: Runner,
             prefs: curPrefs,
             signal: ctrl.signal,
+            onProgress: ({ done, total }) => {
+              const msg = total > 1
+                ? `正在后台并行提取术语表（${done}/${total} 批）…`
+                : "正在提取专业术语表…";
+              emitToTab(itemKey, "status", { text: msg });
+            },
           });
           cachedGlossary = glossary;
           await Cache.writeJSON(itemKey, glFile, glossary);
           syncFulltextNoteIfEnabled(parent, itemKey, cachedDoc, cachedTranslations, cachedGlossary, { cacheOnly: true }).catch(() => {});
           return glossary;
         } finally {
+          emitToTab(itemKey, "status", { text: "" });
           state.activeRuns.delete(runKey);
         }
       },
@@ -6530,6 +6862,7 @@
             systemPrompt: getEffectiveExplainSystemPrompt(prefs),
             prefs,
             signal: ctrl.signal,
+            cleanupSession: true,
             onDelta: (_delta, full) => emit("cli-delta", { full }),
           });
           return res;
@@ -6557,7 +6890,9 @@
           const tabEntry = state.openTabs.get(itemKey);
           if (tabEntry && tabEntry.tabID) {
             const targetWin =
-              tabEntry.win && !tabEntry.win.closed ? tabEntry.win : ownerWin || getMainWindow();
+              tabEntry.win && !tabEntry.win.closed
+                ? tabEntry.win
+                : ownerWin || (global.Zotero && typeof global.Zotero.getMainWindow === "function" ? global.Zotero.getMainWindow() : null);
             const Zotero_Tabs = targetWin && targetWin.Zotero_Tabs;
             if (Zotero_Tabs && typeof Zotero_Tabs.close === "function") {
               try {
@@ -6647,6 +6982,9 @@
           const map = (await Cache.readJSON(itemKey, "annotations-map.json", {})) || {};
           if (key && Object.prototype.hasOwnProperty.call(map, key)) {
             delete map[key];
+            map._tombstones = Object.assign({}, map._tombstones && typeof map._tombstones === "object" ? map._tombstones : {}, {
+              [key]: Date.now(),
+            });
             await Cache.writeJSON(itemKey, "annotations-map.json", map);
           }
         } catch (e) {}
@@ -6924,6 +7262,18 @@
     state.windowCleanup.set(win, prev);
   }
 
+  let _suppressAutoSwitchUntil = 0;
+
+  function suppressCollectionAutoSwitch(ms = 3000) {
+    _suppressAutoSwitchUntil = Math.max(_suppressAutoSwitchUntil, Date.now() + Math.max(0, Number(ms) || 0));
+  }
+
+  function isCollectionAutoSwitchSuppressed() {
+    if (Date.now() < _suppressAutoSwitchUntil) return true;
+    const mcpTs = Number((global.Zotero && global.Zotero.AgentMCP && global.Zotero.AgentMCP.lastCollectionCreateAt) || 0);
+    return mcpTs > 0 && Date.now() - mcpTs < 3000;
+  }
+
   function attachCollectionSelectListener(win, libraryView = null) {
     if (!win) return;
     const keyObj = libraryView || win;
@@ -6947,6 +7297,8 @@
         if (!isAgentPanelOpen(win)) return;
         if (!isLibraryTabActive(win)) return;
         if (libraryView && libraryView.isVisible === false) return;
+        // Ignore programmatic selection changes triggered by Agent creating a subcollection
+        if (isCollectionAutoSwitchSuppressed()) return;
         const nextCtx = getSelectedCollectionOrLibraryContext(win, libraryView);
         if (!nextCtx) return;
         const ps = getPanelState(win, false);
@@ -7121,6 +7473,20 @@
       } catch (e) {}
     }
     state.windowCleanup.delete(win);
+    for (const [k, entry] of Array.from(state.openTabs.entries())) {
+      if (entry && entry.win === win) {
+        state.openTabs.delete(k);
+        if (entry.tabID) state.tabToItemKey.delete(entry.tabID);
+        state.tabListeners.delete(k);
+      }
+    }
+    try {
+      const doc = win.document;
+      removeElementById(doc, "az-agent-panel");
+      removeElementById(doc, "az-agent-splitter");
+      removeElementById(doc, "az-host-layout-style");
+      removeElementById(doc, "az-panel-contain-style");
+    } catch (e) {}
     state.agentPanels.delete(win);
     state.loadedWindows.delete(win);
     if (state.activeAgentWin === win) {
@@ -7432,6 +7798,7 @@
   const exported = {
     startup,
     shutdown,
+    suppressCollectionAutoSwitch,
     onMainWindowLoad,
     onMainWindowUnload,
     onLibraryViewLoad,
@@ -7488,11 +7855,15 @@
         : Promise.resolve({ backend, models: [], boundModel: "", boundThinking: "", modelEfforts: {}, thinkingOptions: [""], source: "" }),
     testCLI: (prompt, backendOverride) => {
       const labels = getPromptLabels();
+      const prefs = Prefs.getAll();
       return Runner.run({
         prompt: prompt || labels.testPrompt,
         systemPrompt: labels.testSystemPrompt,
-        prefs: Prefs.getAll(),
+        prefs,
         backendOverride,
+        modelOverride: backendOverride ? getEffectiveModel(prefs, backendOverride) : undefined,
+        thinkingOverride: backendOverride ? getEffectiveThinking(prefs, backendOverride) : undefined,
+        cleanupSession: true,
       });
     },
     getCacheStats: () => Cache.getStats(),
@@ -7565,30 +7936,70 @@
           }
         }
 
+        // Process quick partial repairs first (fewest bad blocks), then severeDrift full re-translations.
+        targets.sort((a, b) => {
+          const sa = a.health && a.health.severeDrift ? 1 : 0;
+          const sb = b.health && b.health.severeDrift ? 1 : 0;
+          if (sa !== sb) return sa - sb;
+          if (sa === 0) {
+            return (a.health?.badIds?.length || 0) - (b.health?.badIds?.length || 0);
+          }
+          return (a.doc?.blocks?.length || 0) - (b.doc?.blocks?.length || 0);
+        });
+
         const total = targets.length;
-        for (let i = 0; i < targets.length; i++) {
-          if (ctrl.signal.aborted) {
-            aborted = true;
-            break;
+        const rawConc = parseInt(prefs.repairConcurrency, 10);
+        const concurrency = Math.max(1, Math.min(50, Number.isFinite(rawConc) ? rawConc : 20, total || 1));
+        let nextIdx = 0;
+        let finished = 0;
+        const blockStats = new Map(); // itemKey -> { done, total }
+        const repairSessions = [];
+        const recordRepairSession = (backend, sid) => {
+          const cleanSid = String(sid || "").trim();
+          const cleanBackend = String(backend || prefs.cliBackend || "").trim();
+          if (!cleanSid || !cleanBackend) return;
+          if (!repairSessions.some((x) => x.backend === cleanBackend && x.sessionId === cleanSid)) {
+            repairSessions.push({ backend: cleanBackend, sessionId: cleanSid });
           }
-          const target = targets[i];
+        };
+
+        const emitAggregateProgress = (itemKey, blockDone, blockTotal) => {
+          if (itemKey && blockTotal !== undefined && blockTotal > 0) {
+            blockStats.set(itemKey, { done: Number(blockDone) || 0, total: Number(blockTotal) || 0 });
+          }
+          if (typeof onProgress !== "function") return;
+          let sumDone = 0;
+          let sumTotal = 0;
+          for (const st of blockStats.values()) {
+            sumDone += st.done;
+            sumTotal += st.total;
+          }
+          try {
+            onProgress({ done: finished, total, itemKey, blockDone: sumDone, blockTotal: sumTotal });
+          } catch (_) {}
+        };
+
+        // Pre-populate known block totals for non-severeDrift items so total doesn't jump wildly
+        for (const t of targets) {
+          if (t.health && !t.health.severeDrift && Array.isArray(t.health.badIds) && t.health.badIds.length) {
+            blockStats.set(t.itemKey, { done: 0, total: t.health.badIds.length });
+          }
+        }
+        if (total > 0) emitAggregateProgress("", 0, 0);
+
+        const processOne = async (target) => {
           const { itemKey, trPath, trName, doc, tr, health } = target;
-          if (typeof onProgress === "function") {
-            try {
-              onProgress({ done: i, total, itemKey });
-            } catch (_) {}
-          }
           try {
             // Chinese source with Chinese target (e.g. legacy 836ULNPN cache): drop bogus translation file
             if (trName === activeTrFile && shouldSkipTranslationForDoc(doc, prefs.targetLang)) {
               await global.IOUtils.remove(trPath);
               repaired++;
-              continue;
+              return;
             }
             // Only re-translate active target-language translation files automatically
             if (trName !== activeTrFile) {
               skipped++;
-              continue;
+              return;
             }
 
             const glossary = (await Cache.readJSON(itemKey, glFile, [])) || [];
@@ -7598,25 +8009,80 @@
             }
 
             if (health.severeDrift) {
-              const res = await Chunker.translateAll({
-                blocks: doc.blocks,
-                existingTranslations: {},
-                glossary,
-                runner: Runner,
-                prefs,
-                signal: ctrl.signal,
-                force: true,
-                onUpdate: async (allTranslations) => {
-                  await Cache.writeJSON(itemKey, trName, allTranslations);
-                },
+              const repairPrefs = Object.assign({}, prefs, {
+                translateChunkChars:
+                  Number(prefs.translateChunkChars) > 0
+                    ? Math.min(Number(prefs.translateChunkChars), 8000)
+                    : 6000,
               });
-              await Cache.writeJSON(itemKey, trName, res.translations || {});
-              try {
-                const libId = global.Zotero?.Libraries?.userLibraryID;
-                const pItem = libId && global.Zotero?.Items?.getByLibraryAndKey ? global.Zotero.Items.getByLibraryAndKey(libId, itemKey) : null;
-                if (pItem) syncFulltextNoteIfEnabled(pItem, itemKey, doc, res.translations || {}, glossary, { cacheOnly: true }).catch(() => {});
-              } catch (_) {}
-              repaired++;
+              const chunks = Chunker.groupBlocksIntoChunks(
+                (doc.blocks || []).filter((b) => Chunker.isTranslatableBlock(b)),
+                repairPrefs.translateChunkChars,
+              );
+              const totalBlocks = chunks.reduce((s, c) => s + c.length, 0);
+              const nextFull = {};
+              let doneBlocks = 0;
+              let chunkIdx = 0;
+              emitAggregateProgress(itemKey, 0, totalBlocks);
+              const outerWorkers = Math.min(2, concurrency);
+              const innerConc = Math.max(1, Math.floor(concurrency / outerWorkers));
+              const runChunkPool = Array.from(
+                { length: Math.min(innerConc, chunks.length || 1) },
+                async () => {
+                  while (!ctrl.signal.aborted) {
+                    const ci = chunkIdx++;
+                    if (ci >= chunks.length) break;
+                    const c = chunks[ci];
+                    const res = await Chunker.translateAll({
+                      blocks: c,
+                      existingTranslations: {},
+                      glossary,
+                      runner: Runner,
+                      prefs: repairPrefs,
+                      signal: ctrl.signal,
+                      force: true,
+                      concurrencyOverride: 1,
+                      onSessionCreated: recordRepairSession,
+                      onUpdate: async (partial) => {
+                        if (partial && typeof partial === "object" && !ctrl.signal.aborted) {
+                          Object.assign(nextFull, partial);
+                          await Cache.writeJSON(itemKey, trName, nextFull);
+                        }
+                      },
+                    });
+                    if (res && res.translations && typeof res.translations === "object") {
+                      Object.assign(nextFull, res.translations);
+                    }
+                    doneBlocks += c.length;
+                    emitAggregateProgress(itemKey, doneBlocks, totalBlocks);
+                  }
+                },
+              );
+              await Promise.all(runChunkPool);
+              if (ctrl.signal.aborted) {
+                aborted = true;
+                return;
+              }
+              const fullPostCheck = Cache.inspectTranslationHealth(doc, nextFull);
+              await Cache.writeJSON(itemKey, trName, nextFull);
+              if (fullPostCheck.corrupted) {
+                failed++;
+              } else {
+                try {
+                  const libs = global.Zotero?.Libraries?.getAll ? global.Zotero.Libraries.getAll() : [];
+                  let pItem = null;
+                  for (const lib of libs) {
+                    const found = global.Zotero?.Items?.getByLibraryAndKey?.(lib.libraryID, itemKey);
+                    if (found) { pItem = found; break; }
+                  }
+                  if (!pItem) {
+                    const libId = global.Zotero?.Libraries?.userLibraryID;
+                    pItem = libId && global.Zotero?.Items?.getByLibraryAndKey ? global.Zotero.Items.getByLibraryAndKey(libId, itemKey) : null;
+                  }
+                  if (pItem) syncFulltextNoteIfEnabled(pItem, itemKey, doc, nextFull, glossary, { cacheOnly: true }).catch(() => {});
+                } catch (_) {}
+                repaired++;
+              }
             } else {
               const byId = new Map((doc.blocks || []).map((b) => [b.id, b]));
               const toFix = (health.badIds || []).filter((id) => {
@@ -7624,46 +8090,134 @@
                 return b && Chunker.isTranslatableBlock(b);
               });
               if (!toFix.length && !(health.orphanIds || []).length) {
+                blockStats.delete(itemKey);
                 skipped++;
-                continue;
+                return;
               }
-              for (const id of toFix) {
-                if (ctrl.signal.aborted) {
-                  aborted = true;
-                  break;
-                }
-                const block = byId.get(id);
-                const fixed = await Chunker.translateBlock({
-                  block,
-                  glossary,
-                  runner: Runner,
-                  prefs,
-                  signal: ctrl.signal,
+              if (toFix.length > 3) {
+                const toFixBlocks = toFix.map((id) => byId.get(id)).filter(Boolean);
+                const repairPrefs = Object.assign({}, prefs, {
+                  translateChunkChars:
+                    Number(prefs.translateChunkChars) > 0
+                      ? Math.min(Number(prefs.translateChunkChars), 8000)
+                      : 6000,
                 });
-                if (fixed && String(fixed).trim()) {
-                  next[id] = String(fixed).trim();
-                  await Cache.writeJSON(itemKey, trName, next);
+                const chunks = Chunker.groupBlocksIntoChunks(toFixBlocks, repairPrefs.translateChunkChars);
+                let doneBlocks = 0;
+                let chunkIdx = 0;
+                emitAggregateProgress(itemKey, 0, toFixBlocks.length);
+                const runChunkPool = Array.from(
+                  { length: Math.min(concurrency, chunks.length || 1) },
+                  async () => {
+                    while (!ctrl.signal.aborted) {
+                      const ci = chunkIdx++;
+                      if (ci >= chunks.length) break;
+                      const c = chunks[ci];
+                      const res = await Chunker.translateAll({
+                        blocks: c,
+                        existingTranslations: {},
+                        glossary,
+                        runner: Runner,
+                        prefs: repairPrefs,
+                        signal: ctrl.signal,
+                        force: true,
+                        onSessionCreated: recordRepairSession,
+                        onUpdate: async (partial) => {
+                          if (partial && typeof partial === "object") {
+                            Object.assign(next, partial);
+                            await Cache.writeJSON(itemKey, trName, next);
+                          }
+                        },
+                      });
+                      if (res && res.translations && typeof res.translations === "object") {
+                        Object.assign(next, res.translations);
+                      }
+                      doneBlocks += c.length;
+                      emitAggregateProgress(itemKey, doneBlocks, toFixBlocks.length);
+                    }
+                  },
+                );
+                await Promise.all(runChunkPool);
+              } else {
+                for (let bi = 0; bi < toFix.length; bi++) {
+                  if (ctrl.signal.aborted) {
+                    aborted = true;
+                    break;
+                  }
+                  const id = toFix[bi];
+                  emitAggregateProgress(itemKey, bi, toFix.length);
+                  const block = byId.get(id);
+                  for (let attempt = 0; attempt < 2; attempt++) {
+                    if (ctrl.signal.aborted) {
+                      aborted = true;
+                      break;
+                    }
+                    const fixed = await Chunker.translateBlock({
+                      block,
+                      glossary,
+                      runner: Runner,
+                      prefs,
+                      signal: ctrl.signal,
+                      onSessionCreated: recordRepairSession,
+                    });
+                    if (fixed && String(fixed).trim()) {
+                      next[id] = String(fixed).trim();
+                    }
+                    const check = Cache.inspectTranslationHealth({ blocks: [block] }, { [id]: next[id] || "" });
+                    if (!check.corrupted) break;
+                  }
+                  if (next[id]) {
+                    await Cache.writeJSON(itemKey, trName, next);
+                  }
+                  emitAggregateProgress(itemKey, bi + 1, toFix.length);
                 }
               }
+              if (ctrl.signal.aborted) aborted = true;
               if (!aborted) {
                 await Cache.writeJSON(itemKey, trName, next);
-                try {
-                  const libId = global.Zotero?.Libraries?.userLibraryID;
-                  const pItem = libId && global.Zotero?.Items?.getByLibraryAndKey ? global.Zotero.Items.getByLibraryAndKey(libId, itemKey) : null;
-                  if (pItem) syncFulltextNoteIfEnabled(pItem, itemKey, doc, next, glossary, { cacheOnly: true }).catch(() => {});
-                } catch (_) {}
-                repaired++;
+                const postCheck = Cache.inspectTranslationHealth(doc, next);
+                if (postCheck.corrupted) {
+                  failed++;
+                } else {
+                  try {
+                    const libs = global.Zotero?.Libraries?.getAll ? global.Zotero.Libraries.getAll() : [];
+                    let pItem = null;
+                    for (const lib of libs) {
+                      const found = global.Zotero?.Items?.getByLibraryAndKey?.(lib.libraryID, itemKey);
+                      if (found) { pItem = found; break; }
+                    }
+                    if (!pItem) {
+                      const libId = global.Zotero?.Libraries?.userLibraryID;
+                      pItem = libId && global.Zotero?.Items?.getByLibraryAndKey ? global.Zotero.Items.getByLibraryAndKey(libId, itemKey) : null;
+                    }
+                    if (pItem) syncFulltextNoteIfEnabled(pItem, itemKey, doc, next, glossary, { cacheOnly: true }).catch(() => {});
+                  } catch (_) {}
+                  repaired++;
+                }
               }
             }
           } catch (e) {
             if (e && e.name === "AbortError") {
               aborted = true;
-              break;
+            } else {
+              failed++;
+              try { global.Zotero.logError(e); } catch (_) {}
             }
-            failed++;
-            try { global.Zotero.logError(e); } catch (_) {}
+          } finally {
+            finished++;
+            emitAggregateProgress(itemKey);
           }
-        }
+        };
+
+        const workers = Array.from({ length: Math.min(2, concurrency) }, async () => {
+          while (!ctrl.signal.aborted) {
+            const idx = nextIdx++;
+            if (idx >= targets.length) break;
+            await processOne(targets[idx]);
+          }
+        });
+        await Promise.all(workers);
+        if (ctrl.signal.aborted) aborted = true;
 
         const remaining = await Cache.scanTranslationHealth();
         return { repaired, failed, skipped, aborted, remaining };
@@ -7671,6 +8225,25 @@
         if (state.activeRuns.get(runKey) === ctrl) {
           state.activeRuns.delete(runKey);
         }
+        try {
+          const protectedIds = collectProtectedCliSessionIds();
+          const toDelete = repairSessions.filter((r) => r && r.sessionId && !protectedIds.has(r.sessionId));
+          if (toDelete.length && typeof Runner.cleanupCliSessions === "function") {
+            Runner.cleanupCliSessions(toDelete).catch(() => {});
+          }
+          if (typeof Runner.cleanupStaleTmpSessions === "function") {
+            Runner.cleanupStaleTmpSessions(protectedIds).catch(() => {});
+          }
+          if (toDelete.length && typeof Runner.cleanupCliSessions === "function" && typeof global.setTimeout === "function") {
+            global.setTimeout(() => {
+              const freshProtected = collectProtectedCliSessionIds();
+              const retryList = toDelete.filter((r) => r && r.sessionId && !freshProtected.has(r.sessionId));
+              if (retryList.length) {
+                Runner.cleanupCliSessions(retryList).catch(() => {});
+              }
+            }, 1500);
+          }
+        } catch (e) {}
       }
     },
     clearCache: () => Cache.clearAll(),
@@ -7712,7 +8285,7 @@
       return {
         bridge: entry.bridge,
         md: MD,
-        theme: resolveReadingTheme(),
+        theme: resolveReadingTheme(entry.win),
         autoTranslate: Boolean(entry.autoTranslate),
       };
     },

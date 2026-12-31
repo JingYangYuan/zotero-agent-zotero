@@ -7,6 +7,24 @@
     global.CLICompanionMarkdown ||
     (typeof require !== "undefined" ? require("./markdown.js") : {});
 
+  const _SharedLang = global.ZoteroAgentLangUtils || null;
+  const _Platform = global.ZoteroAgentPlatform || null;
+
+  function isMetaKey(k) {
+    if (_SharedLang && typeof _SharedLang.isMetaKey === "function") return _SharedLang.isMetaKey(k);
+    return typeof k === "string" && k.startsWith("_");
+  }
+
+  function getTrText(val) {
+    if (_SharedLang && typeof _SharedLang.getTranslationText === "function") {
+      return _SharedLang.getTranslationText(val);
+    }
+    if (val === undefined || val === null) return "";
+    if (typeof val === "string") return val.trim();
+    if (typeof val === "object") return String(val.text || val.translation || "").trim();
+    return "";
+  }
+
   function safeFilename(name, ext) {
     const base = String(name || "paper")
       .replace(/[\\/:*?"<>|\r\n]+/g, "_")
@@ -48,7 +66,7 @@
     }
 
     for (const b of doc.blocks || []) {
-      const tr = translations[b.id] ? String(translations[b.id]).trim() : "";
+      const tr = getTrText(translations[b.id]);
       lines.push(`<!-- p.${b.page} id:${b.id} -->`);
       if (b.type === "heading") {
         const prefix = "#".repeat(Math.min(3, b.level || 2));
@@ -91,11 +109,11 @@
 
     const blocksHtml = (doc.blocks || [])
       .map((b) => {
-        const tr = translations[b.id] ? String(translations[b.id]).trim() : "";
+        const tr = getTrText(translations[b.id]);
         const srcOnly = !tr || b.type === "reference" || b.type === "figure" || b.type === "code";
         return `<article class="blk blk-${esc(b.type)}${srcOnly ? " blk-src-only" : ""}" data-page="${b.page}">
           <div class="col col-src"><span class="pbadge">p.${b.page}</span>${render(b.md || b.text)}</div>
-          ${tr && !srcOnly ? `<div class="col col-dst">${render(tr)}</div>` : tr ? `<div class="col col-dst">${render(tr)}</div>` : ""}
+          ${tr ? `<div class="col col-dst">${render(tr)}</div>` : ""}
         </article>`;
       })
       .join("\n");
@@ -171,16 +189,28 @@
   async function saveChildAttachment(parentItem, filename, content, contentType) {
     const tmpDir = global.PathUtils.join(global.Zotero.Profile.dir, "agent-zotero-cache", "_exports");
     await global.IOUtils.makeDirectory(tmpDir, { ignoreExisting: true, createAncestors: true });
-    const filePath = global.PathUtils.join(tmpDir, filename);
+    const uniquePrefix = `${String((parentItem && parentItem.key) || "item")}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const filePath = global.PathUtils.join(tmpDir, `${uniquePrefix}_${filename}`);
     await global.IOUtils.writeUTF8(filePath, content);
-
-    const attachment = await global.Zotero.Attachments.importFromFile({
-      file: filePath,
-      parentItemID: parentItem.id,
-      title: filename,
-      contentType,
-    });
-    return attachment;
+    let importedPath = "";
+    try {
+      const attachment = await global.Zotero.Attachments.importFromFile({
+        file: filePath,
+        parentItemID: parentItem.id,
+        title: filename,
+        contentType,
+      });
+      if (attachment && typeof attachment.getFilePathAsync === "function") {
+        try { importedPath = await attachment.getFilePathAsync(); } catch (e) {}
+      }
+      return attachment;
+    } finally {
+      if (!importedPath || importedPath !== filePath) {
+        try {
+          await global.IOUtils.remove(filePath, { ignoreAbsent: true });
+        } catch (e) {}
+      }
+    }
   }
 
   async function exportBilingualHTML(parentItem, doc, translations, glossary) {
@@ -232,6 +262,7 @@
             existing.addTag("Agent-Zotero");
             existing.addTag("双语译文");
           }
+          markAttachmentForUpload(existing);
           if (typeof existing.saveTx === "function") {
             await existing.saveTx();
           }
@@ -301,7 +332,7 @@
     const render = (s) => md.renderMarkdown(s, { citeMode: "none" });
     const blocks = (doc && Array.isArray(doc.blocks) && doc.blocks) || [];
     const trMap = translations && typeof translations === "object" ? translations : {};
-    const trCount = blocks.filter((b) => b && trMap[b.id] && String(trMap[b.id]).trim()).length;
+    const trCount = blocks.filter((b) => b && getTrText(trMap[b.id])).length;
     const hasTr = trCount > 0;
     const headingLabel = hasTr ? `[Agent-Zotero] 全文对照 · ${title}` : `[Agent-Zotero] 原文精校 · ${title}`;
     const today = new Date().toISOString().slice(0, 10);
@@ -327,7 +358,7 @@
           headings
             .map((h) => {
               const ht = String(h.text || "").replace(/\s+/g, " ").trim().slice(0, 80);
-              const htr = trMap[h.id] ? String(trMap[h.id]).replace(/^#+\s+/, "").replace(/\s+/g, " ").trim().slice(0, 60) : "";
+              const htr = getTrText(trMap[h.id]).replace(/^#+\s+/, "").replace(/\s+/g, " ").trim().slice(0, 60);
               return `<li><b>[${esc(h.id)} · p.${h.page || 1}]</b> ${esc(ht)}${htr ? ` / ${esc(htr)}` : ""}</li>`;
             })
             .join("") +
@@ -352,7 +383,7 @@
       const anchor = `<b>[${esc(b.id || "")} · p.${b.page || 1}]</b>`;
       const rawTxt = String(b.text || "").trim();
       const rawMd = String(b.md || rawTxt).trim();
-      const tr = trMap[b.id] ? String(trMap[b.id]).trim() : "";
+      const tr = getTrText(trMap[b.id]);
       if (!rawTxt && b.type !== "figure") continue;
 
       if (b.type === "heading") {
@@ -442,7 +473,7 @@
     if (!parentItem || !doc || !Array.isArray(doc.blocks) || !doc.blocks.length) return null;
     if (!global.Zotero || typeof global.Zotero.Item !== "function") return null;
     const html = buildBilingualNoteHTML(parentItem, doc, translations, glossary);
-    const hasTr = doc.blocks.some((b) => b && translations && translations[b.id] && String(translations[b.id]).trim());
+    const hasTr = doc.blocks.some((b) => b && translations && getTrText(translations[b.id]));
 
     let note = findExistingFulltextNote(parentItem);
     if (!note) {
@@ -725,11 +756,35 @@
     return bundle;
   }
 
+  const CACHE_STAT_MEMO_MAX = 200;
+
+  function memoSet(fp, entry) {
+    if (!fp) return;
+    if (_cacheStatMemo.has(fp)) _cacheStatMemo.delete(fp);
+    _cacheStatMemo.set(fp, entry);
+    while (_cacheStatMemo.size > CACHE_STAT_MEMO_MAX) {
+      const oldest = _cacheStatMemo.keys().next().value;
+      if (oldest === undefined) break;
+      _cacheStatMemo.delete(oldest);
+    }
+  }
+
+  function fastHashString(s) {
+    // Lightweight FNV-1a 32-bit hash + length (avoids retaining multi-MB JSON strings in RAM)
+    const str = String(s || "");
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return `${str.length}:${(h >>> 0).toString(16)}`;
+  }
+
   function bundleSignature(bundle) {
     if (!bundle) return "";
     const copy = Object.assign({}, bundle);
     delete copy.updatedAt;
-    return JSON.stringify(copy);
+    return fastHashString(JSON.stringify(copy));
   }
 
   async function collectLocalCacheMaps(itemKey, cache, { translations = null, trFile = "translations.json", glossary = null, glFile = "glossary.json" } = {}) {
@@ -795,9 +850,23 @@
     return 1;
   }
 
+  function parseTimestamp(val) {
+    if (val === undefined || val === null || val === "") return 0;
+    if (typeof val === "number") return Number.isFinite(val) ? val : 0;
+    const asNum = Number(val);
+    if (Number.isFinite(asNum) && asNum > 0) return asNum;
+    const parsed = Date.parse(String(val));
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+
   function docFreshnessTime(doc, bundleUpdatedAt = 0) {
     if (!doc || typeof doc !== "object") return 0;
-    return Number(doc.aiCleanedAt || doc.parsedAt || bundleUpdatedAt || 0) || 0;
+    return (
+      parseTimestamp(doc.aiCleanedAt) ||
+      parseTimestamp(doc.parsedAt) ||
+      parseTimestamp(bundleUpdatedAt) ||
+      0
+    );
   }
 
   function compareCacheDocs(nextDoc, nextUpdatedAt, prevDoc, prevUpdatedAt, { structuralOnly = false } = {}) {
@@ -809,12 +878,9 @@
     const prevVer = Number((prevDoc && prevDoc.autoCleanedVersion) || 0) || 0;
     if (nextVer !== prevVer) return nextVer > prevVer ? 1 : -1;
 
-    const nextCount = Array.isArray(nextDoc && nextDoc.blocks) ? nextDoc.blocks.length : 0;
-    const prevCount = Array.isArray(prevDoc && prevDoc.blocks) ? prevDoc.blocks.length : 0;
-    if (nextCount !== prevCount) return nextCount > prevCount ? 1 : -1;
-
     if (structuralOnly) return 0;
 
+    // Prefer newer timestamp over raw block count (higher block count often means unmerged/header noise)
     const nextTs = docFreshnessTime(nextDoc, nextUpdatedAt);
     const prevTs = docFreshnessTime(prevDoc, prevUpdatedAt);
     if (nextTs !== prevTs) return nextTs > prevTs ? 1 : -1;
@@ -913,25 +979,32 @@
             mergeBundleMapsInto(bundle, prevBundle);
             if (!forceDoc) {
               const cmp = compareCacheDocs(bundle.doc, bundle.updatedAt, prevBundle.doc, prevBundle.updatedAt);
-              const structuralCmp = compareCacheDocs(bundle.doc, bundle.updatedAt, prevBundle.doc, prevBundle.updatedAt, {
-                structuralOnly: true,
-              });
-              // Keep the existing cloud doc if it is strictly better, or structurally tied and not older.
-              if (cmp < 0 || structuralCmp === 0) {
+              // Keep existing cloud doc when it is strictly better or equally fresh (never discard a strictly newer local doc).
+              if (cmp <= 0) {
                 bundle.doc = sanitizeDocForCloud(prevBundle.doc) || prevBundle.doc;
               }
             }
             const mergedSig = bundleSignature(bundle);
             const prevSig = bundleSignature(prevBundle);
             if (prevSig === mergedSig) {
-              if (prevStat) _cacheStatMemo.set(fp, { size: prevStat.size, mtime: prevStat.mtime, sig: mergedSig, itemKey });
+              if (prevStat) memoSet(fp, { size: prevStat.size, mtime: prevStat.mtime, sig: mergedSig, itemKey });
               return existing;
             }
           }
           const finalSig = bundleSignature(bundle);
-          await global.IOUtils.writeUTF8(fp, JSON.stringify(bundle));
+          if (_Platform && typeof _Platform.atomicWriteUTF8 === "function") {
+            await _Platform.atomicWriteUTF8(fp, JSON.stringify(bundle));
+          } else {
+            const tmpFp = `${fp}.tmp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            try {
+              await global.IOUtils.writeUTF8(fp, JSON.stringify(bundle), { tmpPath: tmpFp });
+            } catch (e) {
+              await global.IOUtils.writeUTF8(tmpFp, JSON.stringify(bundle));
+              await global.IOUtils.move(tmpFp, fp);
+            }
+          }
           const afterStat = await statFileSafe(fp);
-          if (afterStat) _cacheStatMemo.set(fp, { size: afterStat.size, mtime: afterStat.mtime, sig: finalSig, itemKey });
+          if (afterStat) memoSet(fp, { size: afterStat.size, mtime: afterStat.mtime, sig: finalSig, itemKey });
           markAttachmentForUpload(existing);
           if (typeof existing.addTag === "function") {
             existing.addTag("Agent-Zotero");
@@ -967,7 +1040,7 @@
           const newFp = typeof att.getFilePathAsync === "function" ? await att.getFilePathAsync() : "";
           const newStat = newFp ? await statFileSafe(newFp) : null;
           if (newFp && newStat) {
-            _cacheStatMemo.set(newFp, { size: newStat.size, mtime: newStat.mtime, sig: bundleSignature(bundle), itemKey });
+            memoSet(newFp, { size: newStat.size, mtime: newStat.mtime, sig: bundleSignature(bundle), itemKey });
           }
         } catch (e) {}
         if (onChanged) {
@@ -980,14 +1053,61 @@
     }
   }
 
+  function entryTimestamp(val) {
+    if (val && typeof val === "object") {
+      return parseTimestamp(val.updatedAt || val.ts || 0);
+    }
+    return 0;
+  }
+
+  function isEntryEmpty(val) {
+    if (!val) return true;
+    if (typeof val === "string") return !val.trim();
+    if (typeof val === "object") {
+      if (val.deleted) return false; // tombstone is meaningful
+      if (val.blockId || val.page !== undefined) return false; // annotation-map entry
+      return !String(val.text || val.translation || "").trim();
+    }
+    return false;
+  }
+
   function mergeTranslationMaps(localTr, cloudTr) {
     const out = Object.assign({}, localTr && typeof localTr === "object" ? localTr : {});
     let changed = false;
+    const localTombstones = out._tombstones && typeof out._tombstones === "object" ? out._tombstones : {};
     for (const [k, v] of Object.entries(cloudTr && typeof cloudTr === "object" ? cloudTr : {})) {
+      if (k === "_tombstones") {
+        const ct = v && typeof v === "object" ? v : {};
+        const mergedT = Object.assign({}, localTombstones);
+        let tChanged = false;
+        for (const [tk, ts] of Object.entries(ct)) {
+          if (parseTimestamp(ts) > parseTimestamp(mergedT[tk])) {
+            mergedT[tk] = ts;
+            tChanged = true;
+            if (out[tk] && parseTimestamp(ts) >= entryTimestamp(out[tk])) {
+              delete out[tk];
+              changed = true;
+            }
+          }
+        }
+        if (tChanged) {
+          out._tombstones = mergedT;
+          changed = true;
+        }
+        continue;
+      }
+      if (isMetaKey(k)) continue;
+      const localTombTs = parseTimestamp(localTombstones[k]);
+      const nextTs = entryTimestamp(v);
+      if (localTombTs > 0 && localTombTs >= nextTs) {
+        continue;
+      }
       const cur = out[k];
-      const curEmpty = !cur || (typeof cur === "string" && !cur.trim());
-      const nextNonEmpty = v && (typeof v !== "string" || v.trim());
-      if (curEmpty && nextNonEmpty) {
+      const curTs = entryTimestamp(cur);
+      if (nextTs > 0 && nextTs > curTs) {
+        out[k] = v;
+        changed = true;
+      } else if (isEntryEmpty(cur) && !isEntryEmpty(v)) {
         out[k] = v;
         changed = true;
       }
@@ -997,14 +1117,28 @@
 
   function mergeGlossaryLists(localGl, cloudGl) {
     const out = Array.isArray(localGl) ? localGl.slice() : [];
-    const seen = new Set(out.map((g) => String((g && g.term) || "").toLowerCase().trim()).filter(Boolean));
+    const idxByTerm = new Map();
+    out.forEach((g, i) => {
+      const key = String((g && g.term) || "").toLowerCase().trim();
+      if (key) idxByTerm.set(key, i);
+    });
     let changed = false;
     for (const g of Array.isArray(cloudGl) ? cloudGl : []) {
       const key = String((g && g.term) || "").toLowerCase().trim();
-      if (!key || seen.has(key)) continue;
-      seen.add(key);
-      out.push(g);
-      changed = true;
+      if (!key) continue;
+      if (!idxByTerm.has(key)) {
+        idxByTerm.set(key, out.length);
+        out.push(g);
+        changed = true;
+      } else {
+        const idx = idxByTerm.get(key);
+        const curTs = entryTimestamp(out[idx]);
+        const nextTs = entryTimestamp(g);
+        if (nextTs > 0 && nextTs > curTs) {
+          out[idx] = g;
+          changed = true;
+        }
+      }
     }
     return { merged: out, changed };
   }
@@ -1044,7 +1178,6 @@
       const memo = _cacheStatMemo.get(fp);
       if (
         translationsOnly &&
-        !upgradeIfBetter &&
         localDoc &&
         curStat &&
         memo &&
@@ -1060,7 +1193,7 @@
         return null;
       }
       if (curStat) {
-        _cacheStatMemo.set(fp, {
+        memoSet(fp, {
           size: curStat.size,
           mtime: curStat.mtime,
           sig: memo && memo.size === curStat.size && memo.mtime === curStat.mtime ? memo.sig : bundleSignature(bundle),
@@ -1074,7 +1207,7 @@
       const shouldUpgradeDoc =
         upgradeIfBetter &&
         localDoc &&
-        compareCacheDocs(bundle.doc, bundle.updatedAt, localDoc, 0, { structuralOnly: true }) > 0;
+        compareCacheDocs(bundle.doc, bundle.updatedAt, localDoc, 0) > 0;
       if (!translationsOnly || shouldUpgradeDoc) {
         restoredDoc = Object.assign({}, bundle.doc, {
           itemKey: itemKey || bundle.itemKey || "",
@@ -1151,6 +1284,8 @@
     hasCacheJSONAttachment,
     docQualityRank,
     compareCacheDocs,
+    mergeTranslationMaps,
+    mergeGlossaryLists,
     buildCacheBundle,
     upsertCacheJSONAttachment,
     restoreCacheFromAttachment,

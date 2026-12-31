@@ -39,7 +39,7 @@
       manualDesc: "复制通用 mcpServers 配置粘贴到客户端；沙盒环境可用 npx。",
       copyNode: "复制本地 node 配置", copyNpx: "复制 npx 配置",
       viewConfig: "查看配置", hideConfig: "收起配置",
-      advanced: "高级", advDesc: "权限 · 库白名单 · 审计 · 备份与撤销",
+      advanced: "高级", advDesc: "权限 · 库白名单 · 审计 · 撤销",
       expand: "展开", collapse: "收起", uiLang: "界面语言",
       scopeRead: "读取", scopeFulltext: "全文", scopeAnnotations: "批注",
       scopeExport: "引文 / 导出", scopeWrite: "写入", scopeFiles: "附件下载",
@@ -51,8 +51,8 @@
       notInstalled: "未安装", connected: "已接入",
       notConnected: "未接入", manualBadge: "手动配置",
       btnUpdate: "更新", btnRemove: "撤销", btnConnect: "接入", btnCopyConfig: "复制配置", btnHelp: "说明",
-      dshHelp: "DeepSeek Harness 通过插件 @deepseek-ai/dsh-mcp-client 接入 MCP（项目主页：github.com/deepseek-ai/deepseek-harness）。\n\n安装步骤：\n1. 点「复制配置」，得到一段 YAML。\n2. 打开 ~/.dsh/config.yaml，把它追加到文件末尾（与现有 - insert: 块同级）。\n3. 确认 dsh 已加载 @deepseek-ai/dsh-mcp-client 插件（magpie 的条目用的就是同一插件）。\n4. 完全退出并重启 DeepSeek Harness。\n5. 在 dsh 里执行 /mcp 或 dsh mcp list，确认 zotero-agent 已出现。",
-      manualHelp: "把「复制配置」得到的片段粘贴到该客户端的 MCP 配置文件，重启客户端后检查工具列表。",
+      dshHelp: "DSH Desktop（DeepSeek Harness）使用 YAML 配置且无法安全自动合并，已跳过自动同步。\n\n手动接入步骤：\n1. 点「复制配置」，得到 zotero-agent MCP 片段。\n2. 打开 ~/.dsh/profiles/desktop/cordis.patch.yml（或 ~/.dsh/config.yaml），将片段追加到对应位置。\n3. 确认已加载 @deepseek-ai/dsh-mcp-client 插件。\n4. 完全退出并重启 DSH Desktop。\n5. 在对话或 /mcp 中确认 zotero-agent 工具已出现。",
+      manualHelp: "该桌面端暂不支持安全自动写入配置，已跳过自动同步。\n\n手动接入步骤：\n1. 点「复制配置」复制通用 mcpServers JSON。\n2. 打开客户端设置中的 MCP 配置入口粘贴并保存。\n3. 重启客户端后确认 zotero-agent 工具可用。",
       summary: "{installed} 个已安装 · {connected} 个已接入",
       detectFailed: "检测失败：{err}", clientMissing: "未找到客户端定义",
       writeFailed: "写入失败", removed: "已撤销", upToDate: "已是最新", written: "已写入",
@@ -87,7 +87,7 @@
       manualDesc: "複製通用 mcpServers 設定貼到用戶端；沙盒環境可用 npx。",
       copyNode: "複製本機 node 設定", copyNpx: "複製 npx 設定",
       viewConfig: "檢視設定", hideConfig: "收起設定",
-      advanced: "進階", advDesc: "權限 · 資料庫白名單 · 稽核 · 備份與撤銷",
+      advanced: "進階", advDesc: "權限 · 資料庫白名單 · 稽核 · 撤銷",
       expand: "展開", collapse: "收起", uiLang: "介面語言",
       scopeRead: "讀取", scopeFulltext: "全文", scopeAnnotations: "註解",
       scopeExport: "引文 / 匯出", scopeWrite: "寫入", scopeFiles: "附件下載",
@@ -99,7 +99,7 @@
       notInstalled: "未安裝", connected: "已接入",
       notConnected: "未接入", manualBadge: "手動設定",
       btnUpdate: "更新", btnRemove: "撤銷", btnConnect: "接入", btnCopyConfig: "複製設定", btnHelp: "說明",
-      dshHelp: "DeepSeek Harness 透過外掛 @deepseek-ai/dsh-mcp-client 接入 MCP（專案首頁：github.com/deepseek-ai/deepseek-harness）。\n\n安裝步驟：\n1. 點「複製設定」，取得一段 YAML。\n2. 開啟 ~/.dsh/config.yaml，將它附加到檔案結尾（與現有 - insert: 區塊同層）。\n3. 確認 dsh 已載入 @deepseek-ai/dsh-mcp-client 外掛（magpie 的項目用的就是同一個外掛）。\n4. 完全結束並重新啟動 DeepSeek Harness。\n5. 在 dsh 裡執行 /mcp 或 dsh mcp list，確認 zotero-agent 已出現。",
+      dshHelp: "DSH Desktop（DeepSeek Harness）使用 YAML 設定且無法安全自動合併，已略過自動同步。\n\n手動接入步驟：\n1. 點「複製設定」取得 zotero-agent MCP 片段。\n2. 開啟 ~/.dsh/profiles/desktop/cordis.patch.yml（或 ~/.dsh/settings.yaml / ~/.dsh/config.yaml），將片段附加到對應位置。\n3. 確認已載入 @deepseek-ai/dsh-mcp-client 外掛。\n4. 完全結束並重新啟動 DSH Desktop。\n5. 在對話或 /mcp 中確認 zotero-agent 工具已出現。",
       manualHelp: "將「複製設定」取得的片段貼到該用戶端的 MCP 設定檔，重新啟動後檢查工具清單。",
       summary: "{installed} 個已安裝 · {connected} 個已接入",
       detectFailed: "偵測失敗：{err}", clientMissing: "找不到用戶端定義",
@@ -135,7 +135,7 @@
       manualDesc: "Copy the mcpServers config into your client settings; use npx for sandboxed setups.",
       copyNode: "Copy local node config", copyNpx: "Copy npx config",
       viewConfig: "View config", hideConfig: "Hide config",
-      advanced: "Advanced", advDesc: "Scopes · library allowlist · audit · backup & undo",
+      advanced: "Advanced", advDesc: "Scopes · library allowlist · audit · undo",
       expand: "Expand", collapse: "Collapse", uiLang: "Language",
       scopeRead: "Read", scopeFulltext: "Full text", scopeAnnotations: "Annotations",
       scopeExport: "Citation / export", scopeWrite: "Write", scopeFiles: "File downloads",
@@ -147,7 +147,7 @@
       notInstalled: "Not installed", connected: "Connected",
       notConnected: "Not connected", manualBadge: "Manual setup",
       btnUpdate: "Update", btnRemove: "Remove", btnConnect: "Connect", btnCopyConfig: "Copy config", btnHelp: "How to",
-      dshHelp: "DeepSeek Harness consumes MCP servers through the @deepseek-ai/dsh-mcp-client plugin (github.com/deepseek-ai/deepseek-harness).\n\nInstall steps:\n1. Click Copy config to get a YAML block.\n2. Open ~/.dsh/config.yaml and append it at the end (same level as the existing - insert: blocks).\n3. Make sure dsh has loaded @deepseek-ai/dsh-mcp-client (the magpie entry uses the same plugin).\n4. Quit DeepSeek Harness completely and restart it.\n5. Run /mcp or dsh mcp list inside dsh and confirm zotero-agent is listed.",
+      dshHelp: "DSH Desktop (DeepSeek Harness) uses YAML config that cannot be merged safely, so auto-sync is skipped.\n\nManual setup:\n1. Click Copy config to get the zotero-agent MCP snippet.\n2. Open ~/.dsh/profiles/desktop/cordis.patch.yml (or ~/.dsh/settings.yaml / ~/.dsh/config.yaml) and append it at the appropriate level.\n3. Ensure @deepseek-ai/dsh-mcp-client is enabled.\n4. Quit DSH Desktop completely and restart it.\n5. Confirm zotero-agent appears in chat or /mcp.",
       manualHelp: "Paste the copied snippet into the client's MCP config file, restart the client, and check its tool list.",
       summary: "{installed} installed · {connected} connected",
       detectFailed: "Detection failed: {err}", clientMissing: "Client definition not found",
@@ -183,7 +183,7 @@
       manualDesc: "汎用 mcpServers 設定をクライアントへ貼り付けてください。サンドボックス環境は npx 可。",
       copyNode: "ローカル node 設定をコピー", copyNpx: "npx 設定をコピー",
       viewConfig: "設定を表示", hideConfig: "設定を隠す",
-      advanced: "詳細設定", advDesc: "権限 · ライブラリ許可リスト · 監査 · バックアップと取り消し",
+      advanced: "詳細設定", advDesc: "権限 · ライブラリ許可リスト · 監査 · 取り消し",
       expand: "展開", collapse: "折りたたむ", uiLang: "表示言語",
       scopeRead: "読み取り", scopeFulltext: "全文", scopeAnnotations: "注釈",
       scopeExport: "引用・エクスポート", scopeWrite: "書き込み", scopeFiles: "添付ファイルのダウンロード",
@@ -195,7 +195,7 @@
       notInstalled: "未インストール", connected: "接続済み",
       notConnected: "未接続", manualBadge: "手動設定",
       btnUpdate: "更新", btnRemove: "解除", btnConnect: "接続", btnCopyConfig: "設定をコピー", btnHelp: "手順",
-      dshHelp: "DeepSeek Harness は @deepseek-ai/dsh-mcp-client プラグイン経由で MCP を利用します（プロジェクト：github.com/deepseek-ai/deepseek-harness）。\n\nインストール手順：\n1. 「設定をコピー」で YAML を取得します。\n2. ~/.dsh/config.yaml を開き、末尾に追記します（既存の - insert: ブロックと同じ階層）。\n3. dsh が @deepseek-ai/dsh-mcp-client を読み込んでいることを確認します（magpie の項目も同じプラグインです）。\n4. DeepSeek Harness を完全に終了して再起動します。\n5. dsh で /mcp または dsh mcp list を実行し、zotero-agent が表示されることを確認します。",
+      dshHelp: "DSH Desktop（DeepSeek Harness）は YAML 設定のため安全に自動マージできず、自動同期をスキップしました。\n\n手動設定：\n1. 「設定をコピー」で zotero-agent MCP スニペットを取得します。\n2. ~/.dsh/profiles/desktop/cordis.patch.yml（または ~/.dsh/settings.yaml / ~/.dsh/config.yaml）を開いて追記します。\n3. @deepseek-ai/dsh-mcp-client プラグインが有効であることを確認します。\n4. DSH Desktop を完全に終了して再起動します。\n5. チャットまたは /mcp で zotero-agent が表示されることを確認します。",
       manualHelp: "コピーした設定をクライアントの MCP 設定ファイルに貼り付け、再起動後にツール一覧を確認してください。",
       summary: "インストール {installed} · 接続 {connected}",
       detectFailed: "検出に失敗：{err}", clientMissing: "クライアント定義が見つかりません",
@@ -393,17 +393,17 @@
   // ---------- clients ----------
   // The first row of the settings pane: the tools people actually use.
   const TOP_IDS = [
-    "claude-code",
     "antigravity",
+    "claude-code",
     "codex",
-    "workbuddy",
-    "doubao-work",
     "pi",
-    "deepseek-harness",
-    "zcode",
     "minimax-code",
+    "zcode",
     "kimi-code",
     "omp",
+    "workbuddy",
+    "doubao-work",
+    "deepseek-harness",
   ];
 
   function isManual(client) {
@@ -511,17 +511,16 @@
 
     for (let s of top) box.appendChild(clientRow(s));
     if (rest.length) {
-      let row = x("hbox", { class: "zam-more-row", align: "center" });
-      row.appendChild(
-        x("button", {
-          label: state.showMore ? t("fewerClients") : t("moreClients", { n: rest.length }),
-          oncommand: () => {
-            state.showMore = !state.showMore;
-            renderClients();
-          },
-        })
-      );
-      box.appendChild(row);
+      let toggleRow = el("hbox", { class: "zam-more-row" });
+      let moreBtn = el("button", {
+        label: state.showMore ? t("fewerClients") : t("moreClients", { n: rest.length }),
+      });
+      moreBtn.addEventListener("command", () => {
+        state.showMore = !state.showMore;
+        renderClients();
+      });
+      toggleRow.appendChild(moreBtn);
+      box.appendChild(toggleRow);
       if (state.showMore) {
         for (let s of rest) box.appendChild(clientRow(s));
       }
@@ -764,22 +763,43 @@
     $("ab-test")?.addEventListener("command", runTest);
     bindCheck("ab-autosync", "autoSync");
 
-    // MinerU OCR settings (mirrored bidirectionally with Agent-Zotero)
+    // MinerU OCR settings (mirrored bidirectionally with Agent-Zotero via shared MineruStore)
     let mineruInput = $("ab-mineru-token");
     if (mineruInput) {
       mineruInput.value = String(P("mineruToken") || "");
-      let saveKey = () => {
+      let tokTimer = null;
+      const flushToken = () => {
+        if (tokTimer) {
+          window.clearTimeout(tokTimer);
+          tokTimer = null;
+        }
         let v = mineruInput.value.trim();
-        S("mineruToken", v);
-        try {
-          api().setMineruToken(v).catch(() => {});
-        } catch (e) {}
+        let store = api() && api().shared && api().shared.MineruStore;
+        if (store && typeof store.saveToken === "function") {
+          store.saveToken(v).catch(() => {});
+        } else {
+          S("mineruToken", v);
+          try {
+            api()?.setMineruToken?.(v).catch(() => {});
+          } catch (e) {}
+        }
       };
-      mineruInput.addEventListener("input", saveKey);
+      mineruInput.addEventListener("input", () => {
+        let v = mineruInput.value.trim();
+        let store = api() && api().shared && api().shared.MineruStore;
+        if (store && typeof store.scheduleSaveToken === "function") {
+          store.scheduleSaveToken(v);
+          return;
+        }
+        S("mineruToken", v);
+        if (tokTimer) window.clearTimeout(tokTimer);
+        tokTimer = window.setTimeout(flushToken, 300);
+      });
       mineruInput.addEventListener("change", () => {
-        saveKey();
+        flushToken();
         toast(mineruInput.value.trim() ? t("mineruSaved") : t("mineruCleared"));
       });
+      mineruInput.addEventListener("blur", flushToken);
     }
     $("ab-mineru-toggle")?.addEventListener("command", () => {
       if (!mineruInput) return;
@@ -949,8 +969,6 @@
       if (box) box.textContent = t("initFailed", { err: msg });
     } catch (e) {}
   }
-
-  window.addEventListener("error", (ev) => surfaceError((ev && ev.message) || "unknown"));
 
   try {
     start();

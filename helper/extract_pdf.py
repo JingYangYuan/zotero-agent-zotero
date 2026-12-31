@@ -462,6 +462,8 @@ def extract_pdf(
                     fpath = os.path.join(image_dir, fname)
                     with open(fpath, "wb") as fp:
                         fp.write(base["image"])
+                    from pathlib import Path as _Path
+                    furi = _Path(os.path.abspath(fpath)).as_uri()
                     page_items.append(
                         {
                             "kind": "figure",
@@ -469,7 +471,7 @@ def extract_pdf(
                             "page": pnum,
                             "imagePath": fpath,
                             "text": f"Figure (p.{pnum})",
-                            "md": f"![Figure p.{pnum}](file://{fpath})",
+                            "md": f"![Figure p.{pnum}]({furi})",
                         }
                     )
                 except Exception:
@@ -662,6 +664,11 @@ def main() -> int:
         with open(args.out, "w", encoding="utf-8") as fp:
             fp.write(payload)
     else:
+        if hasattr(sys.stdout, "reconfigure"):
+            try:
+                sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
         sys.stdout.write(payload)
     return 0
 

@@ -127,6 +127,21 @@
       vb: "0 0 24 24",
       body: '<mask height="23" id="az-agy-0-__ID__" maskUnits="userSpaceOnUse" width="24" x="0" y="1"><path d="M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z" fill="#fff"/></mask><g mask="url(#az-agy-0-__ID__)"><g filter="url(#az-agy-1-__ID__)"><path d="M-1.018-3.992c-.408 3.591 2.686 6.89 6.91 7.37 4.225.48 7.98-2.043 8.387-5.633.408-3.59-2.686-6.89-6.91-7.37-4.225-.479-7.98 2.043-8.387 5.633z" fill="#FFE432"/></g><g filter="url(#az-agy-2-__ID__)"><path d="M15.269 7.747c1.058 4.557 5.691 7.374 10.348 6.293 4.657-1.082 7.575-5.653 6.516-10.21-1.058-4.556-5.691-7.374-10.348-6.292-4.657 1.082-7.575 5.653-6.516 10.21z" fill="#FC413D"/></g><g filter="url(#az-agy-3-__ID__)"><path d="M-12.443 10.804c1.338 4.703 7.36 7.11 13.453 5.378 6.092-1.733 9.947-6.95 8.61-11.652C8.282-.173 2.26-2.58-3.833-.848-9.925.884-13.78 6.1-12.443 10.804z" fill="#00B95C"/></g><g filter="url(#az-agy-5-__ID__)"><path d="M-7.608 14.703c3.352 3.424 9.126 3.208 12.896-.483 3.77-3.69 4.108-9.459.756-12.883C2.69-2.087-3.083-1.871-6.853 1.82c-3.77 3.69-4.108 9.458-.755 12.883z" fill="#00B95C"/></g><g filter="url(#az-agy-6-__ID__)"><path d="M9.932 27.617c1.04 4.482 5.384 7.303 9.7 6.3 4.316-1.002 6.971-5.448 5.93-9.93-1.04-4.483-5.384-7.304-9.7-6.301-4.316 1.002-6.971 5.448-5.93 9.93z" fill="#3186FF"/></g><g filter="url(#az-agy-7-__ID__)"><path d="M2.572-8.185C.392-3.329 2.778 2.472 7.9 4.771c5.122 2.3 11.042.227 13.222-4.63 2.18-4.855-.205-10.656-5.327-12.955-5.122-2.3-11.042-.227-13.222 4.63z" fill="#FBBC04"/></g><g filter="url(#az-agy-8-__ID__)"><path d="M-3.267 38.686c-5.277-2.072 3.742-19.117 5.984-24.83 2.243-5.712 8.34-8.664 13.616-6.592 5.278 2.071 11.533 13.482 9.29 19.195-2.242 5.713-23.613 14.298-28.89 12.227z" fill="#3186FF"/></g><g filter="url(#az-agy-9-__ID__)"><path d="M28.71 17.471c-1.413 1.649-5.1.808-8.236-1.878-3.135-2.687-4.531-6.201-3.118-7.85 1.412-1.649 5.1-.808 8.235 1.878s4.532 6.2 3.119 7.85z" fill="#749BFF"/></g><g filter="url(#az-agy-10-__ID__)"><path d="M18.163 9.077c5.81 3.93 12.502 4.19 14.946.577 2.443-3.612-.287-9.727-6.098-13.658-5.81-3.931-12.502-4.19-14.946-.577-2.443 3.612.287 9.727 6.098 13.658z" fill="#FC413D"/></g><g filter="url(#az-agy-11-__ID__)"><path d="M-.915 2.684c-1.44 3.473-.97 6.967 1.05 7.804 2.02.837 4.824-1.3 6.264-4.772 1.44-3.473.97-6.967-1.05-7.804-2.02-.837-4.824 1.3-6.264 4.772z" fill="#FFEE48"/></g></g><defs><filter color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" height="17.587" id="az-agy-1-__ID__" width="19.838" x="-3.288" y="-11.917"><feGaussianBlur stdDeviation="1.117"/></filter><filter color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" height="38.565" id="az-agy-2-__ID__" width="38.9" x="4.251" y="-13.493"><feGaussianBlur stdDeviation="5.4"/></filter><filter color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" height="36.517" id="az-agy-3-__ID__" width="40.955" x="-21.889" y="-10.592"><feGaussianBlur stdDeviation="4.591"/></filter><filter color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" height="36.595" id="az-agy-5-__ID__" width="36.632" x="-19.099" y="-10.278"><feGaussianBlur stdDeviation="4.591"/></filter><filter color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" height="34.087" id="az-agy-6-__ID__" width="33.533" x=".981" y="8.758"><feGaussianBlur stdDeviation="4.363"/></filter><filter color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" height="35.276" id="az-agy-7-__ID__" width="35.978" x="-6.143" y="-21.659"><feGaussianBlur stdDeviation="3.954"/></filter><filter color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" height="46.523" id="az-agy-8-__ID__" width="45.114" x="-11.96" y="-.46"><feGaussianBlur stdDeviation="3.531"/></filter><filter color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" height="24.054" id="az-agy-9-__ID__" width="25.094" x="10.485" y=".58"><feGaussianBlur stdDeviation="3.159"/></filter><filter color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" height="30.007" id="az-agy-10-__ID__" width="33.508" x="5.833" y="-12.467"><feGaussianBlur stdDeviation="2.669"/></filter><filter color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" height="26.151" id="az-agy-11-__ID__" width="22.194" x="-8.355" y="-8.876"><feGaussianBlur stdDeviation="3.303"/></filter></defs>',
     },
+    // Official MiniMax mark (LobeHub minimax-color.svg)
+    minimax: {
+      vb: "0 0 24 24",
+      body: '<defs><linearGradient id="az-mm-__ID__" x1="0%" x2="100.182%" y1="50.057%" y2="50.057%"><stop offset="0%" stop-color="#E2167E"/><stop offset="100%" stop-color="#FE603C"/></linearGradient></defs><path d="M16.278 2c1.156 0 2.093.927 2.093 2.07v12.501a.74.74 0 00.744.709.74.74 0 00.743-.709V9.099a2.06 2.06 0 012.071-2.049A2.06 2.06 0 0124 9.1v6.561a.649.649 0 01-.652.645.649.649 0 01-.653-.645V9.1a.762.762 0 00-.766-.758.762.762 0 00-.766.758v7.472a2.037 2.037 0 01-2.048 2.026 2.037 2.037 0 01-2.048-2.026v-12.5a.785.785 0 00-.788-.753.785.785 0 00-.789.752l-.001 15.904A2.037 2.037 0 0113.441 22a2.037 2.037 0 01-2.048-2.026V18.04c0-.356.292-.645.652-.645.36 0 .652.289.652.645v1.934c0 .263.142.506.372.638.23.131.514.131.744 0a.734.734 0 00.372-.638V4.07c0-1.143.937-2.07 2.093-2.07zm-5.674 0c1.156 0 2.093.927 2.093 2.07v11.523a.648.648 0 01-.652.645.648.648 0 01-.652-.645V4.07a.785.785 0 00-.789-.78.785.785 0 00-.789.78v14.013a2.06 2.06 0 01-2.07 2.048 2.06 2.06 0 01-2.071-2.048V9.1a.762.762 0 00-.766-.758.762.762 0 00-.766.758v3.8a2.06 2.06 0 01-2.071 2.049A2.06 2.06 0 010 12.9v-1.378c0-.357.292-.646.652-.646.36 0 .653.29.653.646V12.9c0 .418.343.757.766.757s.766-.339.766-.757V9.099a2.06 2.06 0 012.07-2.048 2.06 2.06 0 012.071 2.048v8.984c0 .419.343.758.767.758.423 0 .766-.339.766-.758V4.07c0-1.143.937-2.07 2.093-2.07z" fill="url(#az-mm-__ID__)" fill-rule="nonzero"/>',
+    },
+    // Official WorkBuddy mark (LobeHub workbuddy-color.svg)
+    workbuddy: {
+      vb: "0 0 24 24",
+      body: '<g clip-path="url(#az-wb-0-__ID__)"><mask height="24" id="az-wb-1-__ID__" maskUnits="userSpaceOnUse" style="mask-type:luminance" width="24" x="0" y="0"><path d="M18.821 0H5.179A5.18 5.18 0 0 0 0 5.179v13.642A5.18 5.18 0 0 0 5.179 24h13.642A5.18 5.18 0 0 0 24 18.821V5.179A5.18 5.18 0 0 0 18.821 0" fill="#fff"/></mask><g mask="url(#az-wb-1-__ID__)"><path d="M18.821 0H5.179A5.18 5.18 0 0 0 0 5.179v13.642A5.18 5.18 0 0 0 5.179 24h13.642A5.18 5.18 0 0 0 24 18.821V5.179A5.18 5.18 0 0 0 18.821 0" fill="url(#az-wb-2-__ID__)"/><g filter="url(#az-wb-3-__ID__)"><path d="M18.804 33.894a7.722 7.722 0 1 0 0-15.445 7.722 7.722 0 0 0 0 15.445" fill="#ffe355" fill-opacity=".49"/></g><path d="M18.456 2.031c.235-.21.25-.219.422-.23.28-.02.535.115.971.512 1.019.925 2.437 2.827 3.318 4.452l.34.63.482.24c.464.235 1.226.715 1.544.973.144.12.165.122.315.064.675-.263 1.642.086 2.495.904.768.736 1.504 1.994 1.786 3.044.041.17.096.533.116.803.064.95-.24 1.708-.827 2.052-.12.069-.128.088-.125.386.027 1.423-.356 2.842-1.126 4.227-.87 1.555-2.418 3.163-4.513 4.679-1.126.819-3.788 2.37-4.991 2.915-2.884 1.298-5.196 1.795-7.204 1.55-1.197-.146-2.553-.613-3.355-1.156-.211-.146-.245-.155-.406-.109-.859.247-1.983-.26-2.938-1.32-.381-.424-.996-1.465-1.196-2.022-.461-1.303-.37-2.48.245-3.182.159-.181.164-.189.129-.493a12 12 0 0 1-.057-1.71l.02-.445-.666-1.18c-1.033-1.838-1.69-3.381-1.943-4.56-.133-.647-.125-.934.039-1.146.1-.128.428-.261.823-.335.994-.174 3.162-.016 5.575.41l.25.044.551-.488c.914-.81 1.522-1.263 2.642-1.962 1.166-.73 2.483-1.33 3.967-1.806l.475-.152.262-.687c.937-2.473 1.896-4.295 2.58-4.902m-7.845 12.67c-1.059.61-1.588.916-1.977 1.259a5.21 5.21 0 0 0-1.494 5.57c.165.491.47 1.02 1.082 2.08.61 1.058.917 1.587 1.26 1.976a5.21 5.21 0 0 0 5.571 1.493c.491-.165 1.02-.471 2.079-1.082l6.09-3.516c1.058-.611 1.587-.916 1.976-1.259a5.21 5.21 0 0 0 1.492-5.572c-.165-.491-.47-1.02-1.082-2.079-.611-1.058-.916-1.588-1.259-1.976a5.21 5.21 0 0 0-5.571-1.493c-.491.165-1.02.47-2.08 1.082z" fill="url(#az-wb-4-__ID__)"/><path d="M13.882 18.795a1.203 1.203 0 0 0-2.083 1.203l1.295 2.243a1.203 1.203 0 1 0 2.083-1.203zm6.49-3.747a1.203 1.203 0 1 0-2.083 1.203l1.295 2.243a1.203 1.203 0 0 0 2.083-1.203z" fill="#fff"/></g></g><defs><linearGradient gradientUnits="userSpaceOnUse" id="az-wb-2-__ID__" x1="12" x2="12" y1="0" y2="24"><stop stop-color="#0ec8a9"/><stop offset="1" stop-color="#01c886"/></linearGradient><linearGradient gradientUnits="userSpaceOnUse" id="az-wb-4-__ID__" x1="10.098" x2="21.325" y1="6.802" y2="26.248"><stop stop-color="#fff" stop-opacity=".8"/><stop offset=".438" stop-color="#fff"/></linearGradient><clipPath id="az-wb-0-__ID__"><path d="M0 0h24v24H0z" fill="#fff"/></clipPath><filter color-interpolation-filters="sRGB" filterUnits="userSpaceOnUse" height="37.445" id="az-wb-3-__ID__" width="37.446" x=".082" y="7.449"><feFlood flood-opacity="0" result="BackgroundImageFix"/><feBlend in="SourceGraphic" in2="BackgroundImageFix" result="shape"/><feGaussianBlur result="effect1_foregroundBlur_726_24" stdDeviation="5.5"/></filter></defs>',
+    },
+    // Official Doubao mark (LobeHub doubao-color.svg)
+    "doubao-work": {
+      vb: "0 0 24 24",
+      body: '<path d="M5.31 15.756c.172-3.75 1.883-5.999 2.549-6.739-3.26 2.058-5.425 5.658-6.358 8.308v1.12C1.501 21.513 4.226 24 7.59 24a6.59 6.59 0 002.2-.375c.353-.12.7-.248 1.039-.378.913-.899 1.65-1.91 2.243-2.992-4.877 2.431-7.974.072-7.763-4.5l.002.001z" fill="#1E37FC"/><path d="M22.57 10.283c-1.212-.901-4.109-2.404-7.397-2.8.295 3.792.093 8.766-2.1 12.773a12.782 12.782 0 01-2.244 2.992c3.764-1.448 6.746-3.457 8.596-5.219 2.82-2.683 3.353-5.178 3.361-6.66a2.737 2.737 0 00-.216-1.084v-.002z" fill="#37E1BE"/><path d="M14.303 1.867C12.955.7 11.248 0 9.39 0 7.532 0 5.883.677 4.545 1.807 2.791 3.29 1.627 5.557 1.5 8.125v9.201c.932-2.65 3.097-6.25 6.357-8.307.5-.318 1.025-.595 1.569-.829 1.883-.801 3.878-.932 5.746-.706-.222-2.83-.718-5.002-.87-5.617h.001z" fill="#A569FF"/><path d="M17.305 4.961a199.47 199.47 0 01-1.08-1.094c-.202-.213-.398-.419-.586-.622l-1.333-1.378c.151.615.648 2.786.869 5.617 3.288.395 6.185 1.898 7.396 2.8-1.306-1.275-3.475-3.487-5.266-5.323z" fill="#1E37FC"/>',
+    },
     // Z.ai / ZCode minimal Z glyph
     zcode: {
       vb: "0 0 24 24",
@@ -254,7 +269,13 @@
   }
 
   function applyTheme(theme) {
-    const valid = theme === "dark" || theme === "black" ? "black" : "light";
+    const valid =
+      theme === "sepia" || theme === "dark" || theme === "black" || theme === "light"
+        ? theme
+        : "light";
+    if (document.documentElement.style) {
+      document.documentElement.style.background = "";
+    }
     document.documentElement.setAttribute("data-theme", valid);
   }
 
@@ -308,6 +329,35 @@
   }
 
   const _titleFetchInFlight = new Set();
+  const _titleFetchMissing = new Set();
+
+  function copyTextToClipboard(text) {
+    const str = String(text || "");
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      return navigator.clipboard
+        .writeText(str)
+        .then(() => true)
+        .catch(() => fallbackCopyText(str));
+    }
+    return Promise.resolve(fallbackCopyText(str));
+  }
+
+  function fallbackCopyText(str) {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = str;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.left = "-9999px";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      return Boolean(ok);
+    } catch (e) {
+      return false;
+    }
+  }
 
   function renderMd(text) {
     if (state.md && typeof state.md.renderMarkdown === "function") {
@@ -327,7 +377,11 @@
       if (itemKey) {
         if (state.itemTitleCache[itemKey]) {
           link.title = `打开引用文献 PDF：${state.itemTitleCache[itemKey]}`;
-        } else if (!_titleFetchInFlight.has(itemKey) && !missingItemKeys.includes(itemKey)) {
+        } else if (
+          !_titleFetchInFlight.has(itemKey) &&
+          !_titleFetchMissing.has(itemKey) &&
+          !missingItemKeys.includes(itemKey)
+        ) {
           missingItemKeys.push(itemKey);
         }
       }
@@ -356,21 +410,31 @@
       state.bridge
         .resolveItemTitles(missingItemKeys)
         .then((map) => {
-          if (!map || typeof map !== "object") return;
-          for (const [rawK, title] of Object.entries(map)) {
-            const k = String(rawK || "").toUpperCase();
-            if (!title || typeof title !== "string") continue;
-            state.itemTitleCache[k] = title;
-            if (state.citeIndex) {
-              if (!state.citeIndex.items) state.citeIndex.items = {};
-              state.citeIndex.items[k] = { title };
+          const foundKeys = new Set();
+          if (map && typeof map === "object") {
+            for (const [rawK, title] of Object.entries(map)) {
+              const k = String(rawK || "").toUpperCase();
+              if (!title || typeof title !== "string") continue;
+              foundKeys.add(k);
+              _titleFetchMissing.delete(k);
+              state.itemTitleCache[k] = title;
+              if (state.citeIndex) {
+                if (!state.citeIndex.items) state.citeIndex.items = {};
+                state.citeIndex.items[k] = { title };
+              }
+              document.querySelectorAll(`.az-cite-ref.az-cite-item[data-item-key="${k}"]`).forEach((el) => {
+                el.title = `打开引用文献 PDF：${title}`;
+              });
             }
-            document.querySelectorAll(`.az-cite-ref.az-cite-item[data-item-key="${k}"]`).forEach((el) => {
-              el.title = `打开引用文献 PDF：${title}`;
-            });
+          }
+          // Negative-cache unresolved keys to avoid infinite retry loops on every render
+          for (const k of missingItemKeys) {
+            if (!foundKeys.has(k)) _titleFetchMissing.add(k);
           }
         })
-        .catch(() => {})
+        .catch(() => {
+          for (const k of missingItemKeys) _titleFetchMissing.add(k);
+        })
         .finally(() => {
           for (const k of missingItemKeys) _titleFetchInFlight.delete(k);
         });
@@ -574,9 +638,11 @@
           copyBtn.addEventListener("click", () => {
             const outText =
               state.md && typeof state.md.formatCitationsAsText === "function"
-                ? state.md.formatCitationsAsText(m.text, state.citeIndex).text
+                ? state.md.formatCitationsAsText(m.text, getCiteIndexWithTitles()).text
                 : m.text;
-            navigator.clipboard?.writeText(outText).then(() => toast("已复制"));
+            copyTextToClipboard(outText).then((ok) => {
+              toast(ok ? "已复制" : "复制失败");
+            });
           });
           const ctxQuote = m.quote || (lastUserMsg && lastUserMsg.quote) || "";
           const ctxBlockId = m.blockId || (lastUserMsg && lastUserMsg.blockId) || "";
@@ -911,6 +977,27 @@
     state.renameTargetId = "";
   }
 
+  function openCloseSessionModal(session) {
+    const modal = $("az-close-session-modal");
+    const desc = $("az-close-session-desc");
+    if (!modal || !session) return;
+    state.closeTargetId = session.id;
+    if (desc) {
+      const title = session.title || "该对话";
+      const count = Number(session.cliSessionCount) || 0;
+      desc.textContent = count > 0
+        ? `确定删除「${title}」？将同时删除关联的 ${count} 条 CLI 对话记录，且不可恢复。`
+        : `确定删除「${title}」？将同时删除该对话关联的 CLI 对话记录，且不可恢复。`;
+    }
+    modal.hidden = false;
+  }
+
+  function closeCloseSessionModal() {
+    const modal = $("az-close-session-modal");
+    if (modal) modal.hidden = true;
+    state.closeTargetId = "";
+  }
+
   function renderTabs() {
     const bar = $("az-tabs");
     if (!bar) return;
@@ -959,7 +1046,7 @@
         x.title = "关闭对话页";
         x.addEventListener("click", (ev) => {
           ev.stopPropagation();
-          state.bridge?.closeSession?.(s.id);
+          openCloseSessionModal(s);
         });
         tab.appendChild(x);
       }
@@ -1142,13 +1229,29 @@
           state.thinking = res.selectedThinking || "";
         }
       }
-      renderModelSelect();
-      renderThinkingSelect();
+      const mSig = JSON.stringify([state.model || "", state.modelChoices || []]);
+      const tSig = JSON.stringify([state.thinking || "", resolveEffectiveThinkingOptions()]);
+      if (!silent || mSig !== _lastModelSig) {
+        _lastModelSig = mSig;
+        renderModelSelect();
+      }
+      if (!silent || tSig !== _lastThinkingSig) {
+        _lastThinkingSig = tSig;
+        renderThinkingSelect();
+      }
     } catch (e) {
       if (seq !== state.modelFetchSeq || state.backend !== backend) return;
       state.modelsLoading = false;
-      renderModelSelect();
-      renderThinkingSelect();
+      const mSig = JSON.stringify([state.model || "", state.modelChoices || []]);
+      const tSig = JSON.stringify([state.thinking || "", resolveEffectiveThinkingOptions()]);
+      if (!silent || mSig !== _lastModelSig) {
+        _lastModelSig = mSig;
+        renderModelSelect();
+      }
+      if (!silent || tSig !== _lastThinkingSig) {
+        _lastThinkingSig = tSig;
+        renderThinkingSelect();
+      }
     }
   }
 
@@ -1379,6 +1482,38 @@
     toast(label);
   }
 
+  let _lastCliIconSig = "";
+  let _lastTabsSig = "";
+  let _lastModelSig = "";
+  let _lastThinkingSig = "";
+  let _lastPromptsSig = "";
+  let _lastMsgsSig = "";
+  let _lastCiteSig = "";
+
+  function computeMessagesSig(msgs) {
+    if (!Array.isArray(msgs)) return "";
+    let s = String(msgs.length);
+    for (let i = 0; i < msgs.length; i++) {
+      const m = msgs[i];
+      if (!m) continue;
+      const txt = String(m.text || "");
+      let h = 2166136261;
+      for (let j = 0; j < txt.length; j++) {
+        h ^= txt.charCodeAt(j);
+        h = Math.imul(h, 16777619);
+      }
+      s += `|${m.id || i}:${m.role || ""}:${m.streaming ? 1 : 0}:${txt.length}:${(h >>> 0).toString(16)}:${m.error || ""}:${m.statusText || ""}:${m.quote || ""}:${m.blockId || ""}:${m.page || ""}:${m.displayLabel || ""}:${m.isFineTranslate ? 1 : 0}:${m.backend || ""}`;
+    }
+    return s;
+  }
+
+  function computeCiteSig(ci) {
+    if (!ci || typeof ci !== "object") return "";
+    const bCount = ci.blocks ? Object.keys(ci.blocks).length : 0;
+    const iCount = ci.items ? Object.keys(ci.items).length : 0;
+    return `${ci.isVirtualScope ? 1 : 0}:${bCount}:${iCount}`;
+  }
+
   window.onAgentZoteroPanelUpdate = function (payload) {
     if (!payload) return;
     const prevScrollKey = getScrollKey();
@@ -1451,24 +1586,37 @@
       state.customTemplate = payload.customTemplate;
     }
     const backendChanged = Boolean(payload.backend && payload.backend !== state.backend);
+    const nextIconSig = `${state.backend || ""}::${state.customTemplate || ""}`;
     if (backendChanged) {
       state.backend = payload.backend;
       if ($("az-backend")) $("az-backend").value = payload.backend;
+      _lastCliIconSig = nextIconSig;
       renderCliIcon(state.backend, state.customTemplate);
       resetModelsForBackendSwitch();
       refreshModelsForBackend(state.backend);
     } else if (payload.backend) {
       state.backend = payload.backend;
-      if ($("az-backend")) $("az-backend").value = payload.backend;
-      renderCliIcon(state.backend, state.customTemplate);
+      if ($("az-backend") && $("az-backend").value !== payload.backend) {
+        $("az-backend").value = payload.backend;
+      }
+      const sig = `${state.backend || ""}::${state.customTemplate || ""}`;
+      if (sig !== _lastCliIconSig) {
+        _lastCliIconSig = sig;
+        renderCliIcon(state.backend, state.customTemplate);
+      }
     } else if (payload.customTemplate !== undefined) {
-      renderCliIcon(state.backend, state.customTemplate);
+      const sig = `${state.backend || ""}::${state.customTemplate || ""}`;
+      if (sig !== _lastCliIconSig) {
+        _lastCliIconSig = sig;
+        renderCliIcon(state.backend, state.customTemplate);
+      }
     }
     if (!backendChanged) {
       if (Array.isArray(payload.modelChoices)) {
         state.modelChoices = payload.modelChoices;
       }
       if (Array.isArray(payload.thinkingOptions)) {
+        state.baseThinkingOptions = payload.thinkingOptions;
         state.thinkingOptions = payload.thinkingOptions;
       }
       if (payload.model !== undefined) {
@@ -1477,17 +1625,19 @@
       if (payload.thinking !== undefined) {
         state.thinking = payload.thinking || "";
       }
-      if (
-        Array.isArray(payload.modelChoices) ||
-        payload.model !== undefined
-      ) {
-        renderModelSelect();
+      if (Array.isArray(payload.modelChoices) || payload.model !== undefined) {
+        const mSig = JSON.stringify([state.model || "", state.modelChoices || []]);
+        if (mSig !== _lastModelSig) {
+          _lastModelSig = mSig;
+          renderModelSelect();
+        }
       }
-      if (
-        Array.isArray(payload.thinkingOptions) ||
-        payload.thinking !== undefined
-      ) {
-        renderThinkingSelect();
+      if (Array.isArray(payload.thinkingOptions) || payload.thinking !== undefined || payload.model !== undefined) {
+        const tSig = JSON.stringify([state.thinking || "", resolveEffectiveThinkingOptions()]);
+        if (tSig !== _lastThinkingSig) {
+          _lastThinkingSig = tSig;
+          renderThinkingSelect();
+        }
       }
     }
     if (Array.isArray(payload.sessions)) {
@@ -1497,30 +1647,46 @@
       state.activeSessionId = payload.activeSessionId || "";
     }
     if (Array.isArray(payload.sessions) || payload.activeSessionId !== undefined) {
-      renderTabs();
+      const tabsSig = JSON.stringify([state.activeSessionId || "", (state.sessions || []).map((x) => [x.id, x.title, x.streaming ? 1 : 0, x.msgCount || 0])]);
+      if (tabsSig !== _lastTabsSig) {
+        _lastTabsSig = tabsSig;
+        renderTabs();
+      }
     }
     const contextChanged = prevScrollKey !== getScrollKey();
     if (payload.streaming !== undefined) {
       state.streaming = Boolean(payload.streaming);
     }
     if (payload.citeIndex !== undefined) {
+      const nextCiteSig = computeCiteSig(payload.citeIndex);
       state.citeIndex = payload.citeIndex || null;
       seedItemTitleCache(state.citeIndex);
-      if (!Array.isArray(payload.messages) && state.messages.length > 0) {
-        renderMessages({ contextChanged, prevScrollTop, wasNearBottom: prevWasNearBottom });
+      if (nextCiteSig !== _lastCiteSig) {
+        _lastCiteSig = nextCiteSig;
+        if (!Array.isArray(payload.messages) && state.messages.length > 0) {
+          renderMessages({ contextChanged, prevScrollTop, wasNearBottom: prevWasNearBottom });
+        }
       }
     }
     if (Array.isArray(payload.quickPrompts)) {
       state.quickPrompts = payload.quickPrompts;
     }
     if (Array.isArray(payload.paperPrompts)) {
+      const pSig = JSON.stringify(payload.paperPrompts);
       state.paperPrompts = payload.paperPrompts;
-      renderChips();
-      renderCenterPresets();
+      if (pSig !== _lastPromptsSig) {
+        _lastPromptsSig = pSig;
+        renderChips();
+        renderCenterPresets();
+      }
     }
     if (Array.isArray(payload.messages)) {
+      const nextMsgsSig = computeMessagesSig(payload.messages);
       state.messages = payload.messages;
-      renderMessages({ contextChanged, prevScrollTop, wasNearBottom: prevWasNearBottom });
+      if (contextChanged || nextMsgsSig !== _lastMsgsSig) {
+        _lastMsgsSig = nextMsgsSig;
+        renderMessages({ contextChanged, prevScrollTop, wasNearBottom: prevWasNearBottom });
+      }
     }
     if (payload.streaming !== undefined || payload.statusText !== undefined) {
       updateStreamingUI(
@@ -1660,8 +1826,16 @@
       if (val && !state.modelChoices.some((item) => normalizeModelEntry(item).id === val)) {
         state.modelChoices.unshift({ id: val, label: shortModelLabel(val) });
       }
-      renderModelSelect();
-      renderThinkingSelect();
+      const mSig = JSON.stringify([state.model || "", state.modelChoices || []]);
+      const tSig = JSON.stringify([state.thinking || "", resolveEffectiveThinkingOptions()]);
+      if (!silent || mSig !== _lastModelSig) {
+        _lastModelSig = mSig;
+        renderModelSelect();
+      }
+      if (!silent || tSig !== _lastThinkingSig) {
+        _lastThinkingSig = tSig;
+        renderThinkingSelect();
+      }
       state.bridge?.setModelForBackend?.(state.backend, val);
     });
     $("az-custom-model-input")?.addEventListener("keydown", (ev) => {
@@ -1673,6 +1847,16 @@
       }
     });
     $("az-rename-cancel")?.addEventListener("click", () => closeRenameModal());
+    $("az-close-session-cancel")?.addEventListener("click", () => closeCloseSessionModal());
+    $("az-close-session-modal")?.addEventListener("click", (ev) => {
+      if (ev.target === $("az-close-session-modal")) closeCloseSessionModal();
+    });
+    $("az-close-session-confirm")?.addEventListener("click", async () => {
+      const targetId = state.closeTargetId;
+      closeCloseSessionModal();
+      if (!targetId) return;
+      await state.bridge?.closeSession?.(targetId, { deleteCliSessions: true });
+    });
     $("az-rename-modal")?.addEventListener("click", (ev) => {
       if (ev.target === $("az-rename-modal")) closeRenameModal();
     });
@@ -1884,7 +2068,11 @@
           return;
         }
       } catch (e) {
-        if ($("az-status")) $("az-status").textContent = `初始化失败：${e.message || e}`;
+        const stEl = $("az-status");
+        if (stEl) {
+          stEl.textContent = `初始化失败：${e.message || e}`;
+          stEl.hidden = false;
+        }
         return;
       }
     }

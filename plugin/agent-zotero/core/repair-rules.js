@@ -10,6 +10,7 @@
   "use strict";
 
   const PUBLISHER_SUP_CLUSTER_RE = /(?:<sup>[^<]{0,60}<\/sup>\s*){4,}/gi;
+  const PUBLISHER_SUP_CLUSTER_TEST_RE = /(?:<sup>[^<]{0,60}<\/sup>\s*){4,}/i;
   const PUBLISHER_SUP_HINT_RE =
     /\.sgm\b|taylor\s*(?:and|&)\s*francis|10\.\d{4,}\/|\(p\s*r?\s*i\s*n?\s*t\)|\(on\s*l?\s*ine\)|academy\s+of\s+manage|wiley|springer|sagepub|emerald/i;
 
@@ -673,7 +674,7 @@
       cnkiCopyright: CNKI_WATERMARK_RE,
       publisherDownload: PUBLISHER_DOWNLOAD_WATERMARK_RE,
       cnkiPageJump: CNKI_PAGE_JUMP_RE,
-      publisherSupCluster: PUBLISHER_SUP_CLUSTER_RE,
+      publisherSupCluster: PUBLISHER_SUP_CLUSTER_TEST_RE,
       publisherSupHint: PUBLISHER_SUP_HINT_RE,
     },
     applyTextRules,

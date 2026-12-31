@@ -18,13 +18,15 @@ import readline from "node:readline";
 const VERSION = "0.99.0";
 
 function parseArgs(argv) {
-  const opts = { token: "", url: "", tools: "", help: false, version: false };
+  const opts = { token: "", url: "", tools: "", selftest: false, help: false, version: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--help" || a === "-h") {
       opts.help = true;
     } else if (a === "--version" || a === "-v") {
       opts.version = true;
+    } else if (a === "--selftest") {
+      opts.selftest = true;
     } else if (a === "--token" || a === "-t") {
       // Silent backward compatibility when connecting to older v0.8.x plugins.
       if (i + 1 < argv.length) opts.token = argv[++i];
@@ -69,33 +71,45 @@ if (CLI.help) {
 }
 
 const BASE_URL = (CLI.url || process.env.ZOTERO_AGENT_URL || "http://127.0.0.1:23119/zotero-agent-mcp").replace(/\/+$/, "");
-const TOKEN = CLI.token || process.env.ZOTERO_AGENT_TOKEN || "";
-const rawToolSet = String(CLI.tools || process.env.ZOTERO_AGENT_TOOLS || "full").toLowerCase();
-const TOOL_SET = rawToolSet === "core" ? "core" : rawToolSet === "readonly" ? "readonly" : "full";
+const rawToolSet = String(CLI.tools || process.env.ZOTERO_AGENT_TOOLS || "full").toLowerCase().trim();
+if (rawToolSet !== "full" && rawToolSet !== "core" && rawToolSet !== "readonly") {
+  process.stderr.write(
+    `[zotero-agent-mcp] Invalid --tools / ZOTERO_AGENT_TOOLS value: "${rawToolSet}". Expected "full", "core", or "readonly".\n`
+  );
+  process.exit(1);
+}
+const TOOL_SET = rawToolSet;
 
 function log(msg) {
   process.stderr.write(`[zotero-agent-mcp] ${msg}\n`);
 }
 
-async function api(apiPath, { method = "GET", query = {}, body } = {}) {
+async function api(apiPath, { method = "GET", query = {}, body, timeoutMs = 120000 } = {}) {
   const u = new URL(BASE_URL + apiPath);
   for (const [k, v] of Object.entries(query)) {
     if (v !== undefined && v !== null && v !== "") u.searchParams.set(k, String(v));
   }
   const headers = {};
-  if (TOKEN) {
-    headers.Authorization = `Bearer ${TOKEN}`;
-    headers["X-Agent-Token"] = TOKEN;
+  if (process.env.ZOTERO_AGENT_COMPANION_CONFIRM === "1") {
+    headers["X-Zotero-Agent-Confirm"] = "companion";
   }
   if (body !== undefined) headers["Content-Type"] = "application/json";
   let res;
   try {
+    const signal =
+      typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+        ? AbortSignal.timeout(timeoutMs)
+        : undefined;
     res = await fetch(u, {
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal,
     });
   } catch (e) {
+    if (e && (e.name === "TimeoutError" || e.name === "AbortError")) {
+      throw new Error(`Request to Zotero AgentMCP at ${BASE_URL} timed out after ${Math.round(timeoutMs / 1000)}s`);
+    }
     throw new Error(`Cannot reach Zotero AgentMCP at ${BASE_URL} — is Zotero running with the plugin enabled? (${e.message})`);
   }
   let json;
@@ -188,7 +202,7 @@ const TOOLS_ALL = [
   },
   {
     name: "zotero_get_item",
-    description: "Get item metadata; optionally include children, annotations, or attachment path.",
+    description: "Get item metadata; optionally include children, annotations, path, or companion.",
     annotations: RO,
     inputSchema: {
       type: "object",
@@ -245,10 +259,12 @@ const TOOLS_ALL = [
         fields: O,
         creators: CA,
         collections: A,
+        include_ancestors: B,
         tags: A,
         note: S,
         mode: { type: "string", enum: ["import", "link"] },
         parent_key: KEY,
+        attachment_title: S,
         recognize: B,
         library: LIB,
       },
@@ -271,6 +287,7 @@ const TOOLS_ALL = [
         remove_tags: A,
         collections: { type: "array", items: S, description: "[]+replace unfiles" },
         collections_mode: { type: "string", enum: ["replace", "add", "remove"], description: "def replace" },
+        include_ancestors: B,
         note: { type: "string", description: "edit note item HTML" },
         add_note: { type: "string", description: "add child note HTML" },
         attach_file: {
@@ -489,6 +506,7 @@ async function handleSearch(args) {
           tag: args.tag,
           itemType,
           collection,
+          unfiled: args.unfiled ? 1 : undefined,
           recursive: args.recursive,
           compact: args.compact,
           limit: args.limit,
@@ -516,35 +534,58 @@ async function handleGetItem(args) {
   }
 
   const query = { library: args.library };
-  const [item, annotationsRes, pathRes, companionRes] = await Promise.all([
-    api(`/item/${encKey}`, { query }),
+  const item = await api(`/item/${encKey}`, { query });
+  const optionalResults = await Promise.allSettled([
+    include.includes("children") && item.children === undefined ? api(`/item/${encKey}/children`, { query }) : null,
     include.includes("annotations") ? api(`/item/${encKey}/annotations`, { query }) : null,
     include.includes("path") ? api(`/item/${encKey}/path`, { query }) : null,
     include.includes("companion") ? api(`/item/${encKey}/companion`, { query }) : null,
   ]);
+  const [childrenR, annR, pathR, compR] = optionalResults;
+  const includeErrors = {};
 
   if (include.includes("children") && item.children === undefined) {
-    item.children = await api(`/item/${encKey}/children`, { query });
+    if (childrenR.status === "fulfilled" && childrenR.value) {
+      item.children = childrenR.value.children ?? childrenR.value;
+    } else if (childrenR.status === "rejected") {
+      includeErrors.children = String(childrenR.reason?.message || childrenR.reason);
+    }
   }
-  if (annotationsRes) {
-    item.annotations = annotationsRes.annotations ?? annotationsRes;
+
+  if (include.includes("annotations")) {
+    if (annR.status === "fulfilled" && annR.value) {
+      item.annotations = annR.value.annotations ?? annR.value;
+    } else if (annR.status === "rejected") {
+      includeErrors.annotations = String(annR.reason?.message || annR.reason);
+    }
   }
-  if (pathRes) {
-    item.attachmentPath = pathRes;
+  if (include.includes("path")) {
+    if (pathR.status === "fulfilled" && pathR.value) {
+      item.attachmentPath = pathR.value;
+    } else if (pathR.status === "rejected") {
+      includeErrors.path = String(pathR.reason?.message || pathR.reason);
+    }
   }
-  if (companionRes) {
-    item.companion = companionRes;
+  if (include.includes("companion")) {
+    if (compR.status === "fulfilled" && compR.value) {
+      item.companion = compR.value;
+    } else if (compR.status === "rejected") {
+      includeErrors.companion = String(compR.reason?.message || compR.reason);
+    }
   }
+  if (Object.keys(includeErrors).length) item.includeErrors = includeErrors;
   return item;
 }
 
 async function handleAddItem(args) {
   const itemType = pick(args, "item_type", "itemType");
+  const isNote = String(itemType || "") === "note";
   const created = await api("/item", {
     method: "POST",
     body: {
       path: args.path,
-      title: args.title,
+      title: isNote ? undefined : args.title,
+      note: isNote && args.note !== undefined ? String(args.note) : undefined,
       itemType,
       fields: args.fields,
       creators: args.creators,
@@ -558,7 +599,7 @@ async function handleAddItem(args) {
       recognize: args.recognize,
     },
   });
-  if (hasText(args.note) && String(itemType || "") !== "note" && created?.itemKey) {
+  if (hasText(args.note) && !isNote && created?.itemKey) {
     created.note = await api("/note", {
       method: "POST",
       body: { itemKey: created.itemKey, html: String(args.note), library: args.library },
@@ -814,8 +855,18 @@ const LEGACY_TOOL_HINTS = {
   zotero_export_bibliography: "zotero_cite({ key, format, style })",
 };
 
+const ACTIVE_TOOL_NAMES = new Set(TOOLS.map((t) => t.name));
+
 async function callTool(name, args) {
   args = args || {};
+  if (!ACTIVE_TOOL_NAMES.has(name)) {
+    const hint = LEGACY_TOOL_HINTS[name];
+    if (hint) throw new Error(`Unknown tool: ${name}. In v0.99.0 use ${hint}.`);
+    if (TOOLS_ALL.some((t) => t.name === name)) {
+      throw new Error(`Tool '${name}' is disabled in --tools=${TOOL_SET} mode.`);
+    }
+    throw new Error(`Unknown tool: ${name}`);
+  }
   switch (name) {
     case "zotero_info":
       return handleInfo(args);
@@ -879,7 +930,7 @@ function respondError(id, code, message) {
 
 // One-shot connectivity check used by the settings pane's "连接测试" button:
 // verifies node + bridge file + the plugin's HTTP surface in one process.
-if (process.argv.slice(2).includes("--selftest")) {
+if (CLI.selftest) {
   const t0 = Date.now();
   const out = {
     ok: false,
@@ -908,6 +959,11 @@ if (process.argv.slice(2).includes("--selftest")) {
 }
 
 const rl = readline.createInterface({ input: process.stdin, terminal: false });
+let inFlight = 0;
+let stdinClosed = false;
+function maybeExitOnClose() {
+  if (stdinClosed && inFlight === 0) process.exit(0);
+}
 
 rl.on("line", async (line) => {
   const s = line.trim();
@@ -947,12 +1003,16 @@ rl.on("line", async (line) => {
         break;
       case "tools/call": {
         const toolName = params?.name;
+        inFlight++;
         try {
           const result = await callTool(toolName, params?.arguments);
           respond(id, textContent(result));
         } catch (e) {
           log(`tool ${toolName} failed: ${e.message}`);
           respond(id, errorContent(e));
+        } finally {
+          inFlight--;
+          maybeExitOnClose();
         }
         break;
       }
@@ -965,5 +1025,8 @@ rl.on("line", async (line) => {
   }
 });
 
-rl.on("close", () => process.exit(0));
+rl.on("close", () => {
+  stdinClosed = true;
+  maybeExitOnClose();
+});
 log(`bridge ready — ${BASE_URL} (${TOOLS.length} tools, set=${TOOL_SET})`);

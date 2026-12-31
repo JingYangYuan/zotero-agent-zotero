@@ -68,7 +68,15 @@
     return "";
   }
 
+  const _MineruStore = global.ZoteroAgentMineruStore || null;
+  const _MineruClient = global.ZoteroAgentMineruClient || null;
+
   async function restoreToken(prefsWrapper) {
+    if (_MineruStore && typeof _MineruStore.restoreOnce === "function") {
+      try {
+        return await _MineruStore.restoreOnce();
+      } catch (e) {}
+    }
     try {
       const f = tokenFilePath();
       const zf = zamTokenFilePath();
@@ -83,13 +91,13 @@
       const cur = String(prefsWrapper.get("mineruApiToken") || "").trim();
       let zamCur = "";
       try {
-        zamCur = String(global.Zotero.Prefs.get("zotero-agent-mcp.mineruToken") || "").trim();
+        zamCur = String(global.Zotero.Prefs.get("zotero-agent-mcp.mineruToken", false) || "").trim();
       } catch (e) {}
       const resolved = saved || cur || zamSaved || zamCur;
       if (resolved) {
         if (cur !== resolved) prefsWrapper.set("mineruApiToken", resolved);
         if (zamCur !== resolved) {
-          try { global.Zotero.Prefs.set("zotero-agent-mcp.mineruToken", resolved); } catch (e) {}
+          try { global.Zotero.Prefs.set("zotero-agent-mcp.mineruToken", resolved, false); } catch (e) {}
         }
         if (saved !== resolved) {
           await Cache.ensureDir(Cache.getRootDir());
@@ -100,13 +108,16 @@
   }
 
   async function saveToken(value, prefsWrapper) {
+    if (_MineruStore && typeof _MineruStore.saveToken === "function") {
+      return await _MineruStore.saveToken(value);
+    }
     const tok = String(value || "").trim();
     if (prefsWrapper) prefsWrapper.set("mineruApiToken", tok);
     try {
       if (global.Zotero?.AgentMCP && typeof global.Zotero.AgentMCP.setMineruToken === "function") {
         await global.Zotero.AgentMCP.setMineruToken(tok);
       } else {
-        try { global.Zotero.Prefs.set("zotero-agent-mcp.mineruToken", tok); } catch (e) {}
+        try { global.Zotero.Prefs.set("zotero-agent-mcp.mineruToken", tok, false); } catch (e) {}
       }
     } catch (e) {}
     try {
@@ -2607,21 +2618,29 @@
       : prefs.mineruIsOcr !== false;
 
     if (!options.force && !options.forceOcr) {
+      let schemaMismatch = false;
       if (await global.IOUtils.exists(blocksCacheFile)) {
         try {
           const cachedDoc = JSON.parse(await global.IOUtils.readUTF8(blocksCacheFile));
           if (cachedDoc && Array.isArray(cachedDoc.blocks) && cachedDoc.blocks.length) {
+            schemaMismatch =
+              Number(cachedDoc.parserSchemaVersion || 0) < PARSER_SCHEMA_VERSION;
+            const optsMismatch =
+              (cachedDoc.modelVersion && cachedDoc.modelVersion !== modelVersion) ||
+              (typeof cachedDoc.isOcr === "boolean" && cachedDoc.isOcr !== useOcr) ||
+              (cachedDoc.language && cachedDoc.language !== language);
             const needsOcrHeal = cachedDoc.isOcr !== true && isDocTextCorrupted(cachedDoc);
             if (needsOcrHeal) {
               if (onStatus) onStatus("检测到旧缓存文字缺失/乱码，正在自动开启 OCR 重新解析…");
               useOcr = true;
-            } else {
+            } else if (!schemaMismatch && !optsMismatch) {
               cachedDoc.cached = true;
               return cachedDoc;
             }
           }
         } catch (e) {}
-      } else if (await global.IOUtils.exists(mdCacheFile)) {
+      }
+      if ((schemaMismatch || !(await global.IOUtils.exists(blocksCacheFile))) && (await global.IOUtils.exists(mdCacheFile))) {
         const md = await global.IOUtils.readUTF8(mdCacheFile);
         if (md && md.trim()) {
           const doc = markdownToBlocks(md, 1);
@@ -2629,11 +2648,16 @@
             if (onStatus) onStatus("检测到旧缓存文字缺失/乱码，正在自动开启 OCR 重新解析…");
             useOcr = true;
           } else {
+            doc.parserSchemaVersion = PARSER_SCHEMA_VERSION;
+            doc.modelVersion = modelVersion;
+            doc.language = language;
+            doc.isOcr = useOcr;
+            await global.IOUtils.writeUTF8(blocksCacheFile, JSON.stringify(doc)).catch(() => {});
             doc.cached = true;
             return doc;
           }
         }
-      } else {
+      } else if (!(await global.IOUtils.exists(blocksCacheFile))) {
         // Reuse MinerU markdown cache produced by Zotero-Agent (avoids duplicate OCR billing)
         const zamMd = zamMineruCacheFilePath(attachmentItem?.key, fp);
         if (zamMd && (await global.IOUtils.exists(zamMd))) {
@@ -2726,14 +2750,13 @@
         if ((!markdown || !markdown.trim()) && (!contentList || !contentList.length)) {
           throw new Error("MinerU 返回空内容");
         }
-        await Cache.ensureDir(cacheDir);
-        if (markdown) await global.IOUtils.writeUTF8(mdCacheFile, markdown);
         const totalPages = (rec.extract_progress && rec.extract_progress.total_pages) || 1;
         const doc = contentListToBlocks(contentList, imageUriMap, markdown, totalPages, {
           publicationTitle: options.publicationTitle || "",
         });
         doc.figureCount = figureCount;
         doc.modelVersion = modelVersion;
+        doc.language = language;
         doc.isOcr = useOcr;
         doc.parserSchemaVersion = PARSER_SCHEMA_VERSION;
         // If user disabled OCR and output still has broken CNKI font artifacts, auto-retry once with OCR enabled
@@ -2745,6 +2768,9 @@
             ocrRetried: true,
           }));
         }
+        await Cache.ensureDir(cacheDir);
+        // Only persist markdown & blocks cache AFTER corruption guard passes
+        if (markdown) await global.IOUtils.writeUTF8(mdCacheFile, markdown);
         await global.IOUtils.writeUTF8(blocksCacheFile, JSON.stringify(doc));
         return doc;
       }

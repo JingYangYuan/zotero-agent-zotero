@@ -206,25 +206,6 @@ function ok(name, cond, detail) {
     api.clientPaths(byId["claude-code"])[0]
   );
   ok(
-    "win32 claude-desktop path",
-    api.clientPaths(byId["claude-desktop"])[0] === "C:\\Users\\YJY\\AppData\\Roaming\\Claude\\claude_desktop_config.json",
-    api.clientPaths(byId["claude-desktop"])[0]
-  );
-  ok(
-    "win32 vs-code primary path",
-    api.clientPaths(byId["vs-code"])[0] === "C:\\Users\\YJY\\AppData\\Roaming\\Code\\User\\mcp.json",
-    api.clientPaths(byId["vs-code"])[0]
-  );
-  ok(
-    "win32 opencode paths",
-    JSON.stringify(api.clientPaths(byId["opencode"])) ===
-      JSON.stringify([
-        "C:\\Users\\YJY\\.config\\opencode\\opencode.json",
-        "C:\\Users\\YJY\\AppData\\Roaming\\opencode\\opencode.json",
-      ]),
-    JSON.stringify(api.clientPaths(byId["opencode"]))
-  );
-  ok(
     "win32 workbuddy path",
     api.clientPaths(byId["workbuddy"])[0] === "C:\\Users\\YJY\\.workbuddy\\mcp.json",
     api.clientPaths(byId["workbuddy"])[0]
@@ -239,33 +220,11 @@ function ok(name, cond, detail) {
     JSON.stringify(api.clientPaths(byId["antigravity"]))
   );
   ok(
-    "win32 amp paths",
-    JSON.stringify(api.clientPaths(byId["amp"])) ===
-      JSON.stringify([
-        "C:\\Users\\YJY\\.config\\amp\\settings.json",
-        "C:\\Users\\YJY\\AppData\\Roaming\\amp\\settings.json",
-      ]),
-    JSON.stringify(api.clientPaths(byId["amp"]))
-  );
-  ok(
-    "win32 trae paths",
-    JSON.stringify(api.clientPaths(byId["trae"])) ===
-      JSON.stringify([
-        "C:\\Users\\YJY\\AppData\\Roaming\\Trae\\User\\mcp.json",
-        "C:\\Users\\YJY\\AppData\\Roaming\\Trae CN\\User\\mcp.json",
-        "C:\\Users\\YJY\\.trae\\mcp.json",
-      ]),
-    JSON.stringify(api.clientPaths(byId["trae"]))
-  );
-  ok(
-    "win32 additional agents primary paths",
-    api.clientPaths(byId["copilot-cli"])[0] === "C:\\Users\\YJY\\.copilot\\mcp-config.json" &&
-      api.clientPaths(byId["factory"])[0] === "C:\\Users\\YJY\\.factory\\mcp.json" &&
-      api.clientPaths(byId["kimi-code"])[0] === "C:\\Users\\YJY\\.kimi-code\\mcp.json" &&
+    "win32 remaining supported CLI primary paths",
+    api.clientPaths(byId["kimi-code"])[0] === "C:\\Users\\YJY\\.kimi-code\\mcp.json" &&
       api.clientPaths(byId["omp"])[0] === "C:\\Users\\YJY\\.omp\\agent\\mcp.json" &&
-      api.clientPaths(byId["commandcode"])[0] === "C:\\Users\\YJY\\.commandcode\\mcp.json" &&
-      api.clientPaths(byId["windsurf"])[0] === "C:\\Users\\YJY\\.codeium\\windsurf\\mcp_config.json" &&
-      api.clientPaths(byId["kiro"])[0] === "C:\\Users\\YJY\\.kiro\\settings\\mcp.json"
+      api.clientPaths(byId["minimax-code"])[0] === "C:\\Users\\YJY\\.minimax\\mcp.json" &&
+      api.clientPaths(byId["zcode"])[0] === "C:\\Users\\YJY\\.zcode\\cli\\config.json"
   );
 
   ok("win32 skips Unix /Applications path", api.expandPath("/Applications/Claude.app") === "");
@@ -332,25 +291,15 @@ function ok(name, cond, detail) {
   const stClaudeAfter = await winFs.api.clientStatus(byId["claude-code"]);
   ok("win32 claude-code configured=true", stClaudeAfter.configured === true);
   ok(
-    "win32 claude-code backup created with backslash path",
-    files.has("C:\\Users\\YJY\\.claude.json.zotero-agent-mcp.bak")
+    "win32 claude-code creates no automatic .bak backup",
+    !files.has("C:\\Users\\YJY\\.claude.json.zotero-agent-mcp.bak")
   );
-
-  // Claude Desktop
-  const wrDesktop = await winFs.api.applyClientConfig(byId["claude-desktop"]);
-  ok("win32 claude-desktop write succeeds", wrDesktop.ok === true, wrDesktop.error);
 
   // WorkBuddy
   const wrWorkbuddy = await winFs.api.applyClientConfig(byId["workbuddy"]);
   ok("win32 workbuddy write succeeds", wrWorkbuddy.ok === true, wrWorkbuddy.error);
   const stWorkbuddy = await winFs.api.clientStatus(byId["workbuddy"]);
   ok("win32 workbuddy configured=true", stWorkbuddy.configured === true);
-
-  // Amp (amp.mcpServers format)
-  const wrAmp = await winFs.api.applyClientConfig(byId["amp"]);
-  ok("win32 amp write succeeds", wrAmp.ok === true, wrAmp.error);
-  const stAmp = await winFs.api.clientStatus(byId["amp"]);
-  ok("win32 amp configured=true", stAmp.configured === true);
 
   // Codex CRLF detection + update + fallback move
   const stCodexBefore = await winFs.api.clientStatus(byId["codex"]);

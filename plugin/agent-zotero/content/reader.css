@@ -12,6 +12,7 @@ html[data-theme="light"] {
   --hairline: rgba(0, 0, 0, 0.09);
   --hairline-soft: rgba(0, 0, 0, 0.055);
   --ink: rgba(0, 0, 0, 0.86);
+  --ink-soft: rgba(0, 0, 0, 0.68);
   --ink-tr: rgba(0, 0, 0, 0.72);
   --ink-muted: rgba(0, 0, 0, 0.48);
   --ink-faint: rgba(0, 0, 0, 0.32);
@@ -28,7 +29,7 @@ html[data-theme="light"] {
 }
 
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
+  :root:not([data-theme]) {
     color-scheme: dark;
     --page-bg: #0c0c0c;
     --chrome-bg: #141414;
@@ -36,6 +37,7 @@ html[data-theme="light"] {
     --hairline: rgba(255, 255, 255, 0.09);
     --hairline-soft: rgba(255, 255, 255, 0.055);
     --ink: rgba(255, 255, 255, 0.88);
+    --ink-soft: rgba(255, 255, 255, 0.72);
     --ink-tr: rgba(255, 255, 255, 0.68);
     --ink-muted: rgba(255, 255, 255, 0.54);
     --ink-faint: rgba(255, 255, 255, 0.38);
@@ -60,6 +62,7 @@ html[data-theme="sepia"] {
   --hairline: rgba(92, 68, 36, 0.14);
   --hairline-soft: rgba(92, 68, 36, 0.09);
   --ink: #362a1d;
+  --ink-soft: rgba(54, 42, 29, 0.72);
   --ink-tr: #4b3b2a;
   --ink-muted: rgba(54, 42, 29, 0.56);
   --ink-faint: rgba(54, 42, 29, 0.36);
@@ -83,6 +86,7 @@ html[data-theme="dark"] {
   --hairline: rgba(255, 255, 255, 0.09);
   --hairline-soft: rgba(255, 255, 255, 0.055);
   --ink: rgba(255, 255, 255, 0.89);
+  --ink-soft: rgba(255, 255, 255, 0.74);
   --ink-tr: rgba(255, 255, 255, 0.72);
   --ink-muted: rgba(255, 255, 255, 0.56);
   --ink-faint: rgba(255, 255, 255, 0.40);
@@ -106,6 +110,7 @@ html[data-theme="black"] {
   --hairline: rgba(255, 255, 255, 0.09);
   --hairline-soft: rgba(255, 255, 255, 0.055);
   --ink: rgba(255, 255, 255, 0.88);
+  --ink-soft: rgba(255, 255, 255, 0.72);
   --ink-tr: rgba(255, 255, 255, 0.68);
   --ink-muted: rgba(255, 255, 255, 0.54);
   --ink-faint: rgba(255, 255, 255, 0.38);
@@ -486,12 +491,14 @@ body {
 .zr-progress {
   position: relative;
   height: 22px;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   padding: 0 14px;
   background: var(--chrome-bg);
   border-bottom: 1px solid var(--hairline);
   overflow: hidden;
+  white-space: nowrap;
 }
 .zr-progress-fill {
   position: absolute;
@@ -501,7 +508,17 @@ body {
   background: var(--brand);
   transition: width 0.25s ease;
 }
-.zr-progress-label { font-size: 11px; color: var(--ink-muted); }
+.zr-progress-label {
+  display: block;
+  max-width: 100%;
+  font-size: 11px;
+  line-height: 22px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
 
 .zr-warn {
   display: flex;
@@ -574,7 +591,8 @@ body {
   color: #fff;
   font-size: 12px;
   box-shadow: var(--shadow);
-  z-index: 90;
+  bottom: 62px;
+  z-index: 95;
 }
 
 /* ===== Workspace ===== */
@@ -1564,4 +1582,45 @@ mark.cc-pdf-hl {
   body.mode-side-by-side .zr-page { max-width: 100%; }
   body.mode-side-by-side .cc-block-grid { grid-template-columns: 1fr; gap: var(--stack-gap); }
   .zr-main { padding: 22px 14px 90px; }
+}
+
+/* Centered MinerU Error / Fallback Alert Modal */
+.zr-alert-backdrop {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--page-bg);
+  z-index: 120;
+}
+.zr-alert-backdrop[hidden] {
+  display: none !important;
+}
+.zr-alert-card {
+  width: min(440px, 88vw);
+  background: var(--chrome-elev);
+  color: var(--ink);
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+  padding: 20px 22px 16px;
+}
+.zr-alert-title {
+  font-size: 16px;
+  font-weight: 600;
+  margin-bottom: 10px;
+}
+.zr-alert-body {
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--ink-soft);
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin-bottom: 18px;
+}
+.zr-alert-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }

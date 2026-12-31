@@ -225,7 +225,7 @@
           note: String(it?.note || "").trim(),
         }))
         .filter((it) => {
-          if (!it.term || !it.translation) return false;
+          if (!it.term || (!it.translation && !it.note)) return false;
           const k = it.term.toLowerCase();
           if (seen.has(k)) return false;
           seen.add(k);
@@ -248,9 +248,12 @@
     return out.trim();
   }
 
-  async function extractGlossary({ blocks, runner, prefs, signal }) {
-    const sample = buildSampleForGlossary(blocks, 0);
-    if (!sample) return [];
+  async function extractGlossary({ blocks, runner, prefs, signal, onProgress = null, onSessionCreated = null }) {
+    const translatable = (blocks || []).filter(isTranslatableBlock);
+    if (!translatable.length) return [];
+    const totalChars = translatable.reduce((s, b) => s + String(b.text || "").length, 0);
+    if (totalChars <= 0) return [];
+
     const targetLang = (prefs && prefs.targetLang) || "简体中文";
     const isZhTarget = isTargetChinese(targetLang);
     const zhDoc = isChineseText(blocks) && isZhTarget;
@@ -261,20 +264,106 @@
         ? buildDefaultPromptsForLang(targetLang).glossaryPrompt || GLOSSARY_PROMPT
         : GLOSSARY_PROMPT;
     const promptHead = String(rawPrompt).replace(/\{\{targetLang\}\}/g, targetLang);
-    const res = await runner.run({
-      prompt: `${promptHead}\n\n${isZhTarget ? "[论文全文]" : "[Full Text]"}\n${sample}`,
-      systemPrompt: zhDoc
-        ? "你是中文学术文献概念抽取与释义工具，只输出合法 JSON 数组。"
-        : isZhTarget
-        ? "你是学术文献术语抽取工具，只输出合法 JSON 数组。"
-        : `You are an academic terminology extraction tool targeting ${targetLang}. Output ONLY a valid JSON array.`,
-      prefs,
-      signal,
+    const systemPrompt = zhDoc
+      ? "你是中文学术文献概念抽取与释义工具，只输出合法 JSON 数组。"
+      : isZhTarget
+      ? "你是学术文献术语抽取工具，只输出合法 JSON 数组。"
+      : `You are an academic terminology extraction tool targeting ${targetLang}. Output ONLY a valid JSON array.`;
+
+    const runOne = async (sampleText) => {
+      if (signal && signal.aborted) {
+        const err = new Error("已取消术语表提取");
+        err.name = "AbortError";
+        throw err;
+      }
+      const res = await runner.run({
+        prompt: `${promptHead}\n\n${isZhTarget ? "[论文全文]" : "[Full Text]"}\n${sampleText}`,
+        systemPrompt,
+        prefs,
+        signal,
+        cleanupSession: false,
+      });
+      if (res && res.sessionId && typeof onSessionCreated === "function") {
+        try { onSessionCreated(res.backend || (prefs && prefs.cliBackend) || "", res.sessionId); } catch (_) {}
+      }
+      return parseGlossaryResponse(res.text);
+    };
+
+    if (totalChars <= 10000) {
+      if (typeof onProgress === "function") onProgress({ done: 0, total: 1 });
+      const list = await runOne(buildSampleForGlossary(translatable, 0));
+      if (typeof onProgress === "function") onProgress({ done: 1, total: 1 });
+      return list;
+    }
+
+    const chunks = groupBlocksIntoChunks(translatable, 6000);
+    const rawConc = parseInt(prefs && prefs.repairConcurrency, 10);
+    const concurrency = Math.max(
+      1,
+      Math.min(20, Number.isFinite(rawConc) ? rawConc : 20, chunks.length),
+    );
+    const results = new Array(chunks.length).fill(null);
+    let nextIdx = 0;
+    let completed = 0;
+    let firstErr = null;
+    if (typeof onProgress === "function") onProgress({ done: 0, total: chunks.length });
+
+    const workers = Array.from({ length: concurrency }, async () => {
+      while (!firstErr) {
+        if (signal && signal.aborted) {
+          const err = new Error("已取消术语表提取");
+          err.name = "AbortError";
+          firstErr = err;
+          break;
+        }
+        const ci = nextIdx++;
+        if (ci >= chunks.length) break;
+        const text = chunks[ci].map((b) => String(b.text || "")).join("\n\n").trim();
+        try {
+          if (text) results[ci] = await runOne(text);
+        } catch (e) {
+          if (e && e.name === "AbortError") {
+            firstErr = e;
+            break;
+          }
+          if (!firstErr) firstErr = e;
+        } finally {
+          completed++;
+          if (typeof onProgress === "function") onProgress({ done: completed, total: chunks.length });
+        }
+      }
     });
-    return parseGlossaryResponse(res.text);
+    await Promise.all(workers);
+
+    const merged = [];
+    const byTerm = new Map();
+    for (const part of results) {
+      if (!Array.isArray(part)) continue;
+      for (const it of part) {
+        const key = String((it && it.term) || "").toLowerCase().trim();
+        if (!key) continue;
+        if (!byTerm.has(key)) {
+          const copy = {
+            term: String(it.term).trim(),
+            translation: String(it.translation || "").trim(),
+            note: String(it.note || "").trim(),
+          };
+          byTerm.set(key, copy);
+          merged.push(copy);
+        } else {
+          const prev = byTerm.get(key);
+          const nextTr = String(it.translation || "").trim();
+          const nextNote = String(it.note || "").trim();
+          if (!prev.translation && nextTr) prev.translation = nextTr;
+          if (nextNote.length > prev.note.length) prev.note = nextNote;
+        }
+      }
+    }
+    if (!merged.length && firstErr) throw firstErr;
+    return merged;
   }
 
-  async function translateBlock({ block, glossary, runner, prefs, signal }) {
+  async function translateBlock({ block, glossary, runner, prefs, signal, onSessionCreated = null }) {
     const targetLang = prefs.targetLang || "简体中文";
     const sys = buildTranslateSystemPrompt(prefs, targetLang);
     const prompt = formatChunkPrompt([block], glossary, targetLang);
@@ -283,7 +372,11 @@
       systemPrompt: sys,
       prefs,
       signal,
+      cleanupSession: false,
     });
+    if (res && res.sessionId && typeof onSessionCreated === "function") {
+      try { onSessionCreated(res.backend || (prefs && prefs.cliBackend) || "", res.sessionId); } catch (_) {}
+    }
     const parsed = parseChunkResponse(res.text, [block]);
     return parsed[block.id] || res.text.trim();
   }
@@ -303,6 +396,7 @@
     progressMeta,
     onProgress,
     onUpdate,
+    onSessionCreated,
     timeoutSecondsOverride,
   }) {
     const allowedIds = new Set(chunk.map((b) => b.id));
@@ -340,6 +434,15 @@
       return added;
     };
 
+    let flushChain = Promise.resolve();
+    const enqueueFlush = (text, isPartial) => {
+      flushChain = flushChain.then(
+        () => flushPartial(text, isPartial),
+        () => flushPartial(text, isPartial),
+      );
+      return flushChain;
+    };
+
     const prompt = formatChunkPrompt(chunk, glossary, targetLang);
     const res = await runner.run({
       prompt,
@@ -347,18 +450,32 @@
       prefs,
       signal,
       timeoutSecondsOverride,
+      cleanupSession: false,
       onDelta: (_delta, full) => {
         if (!onUpdate) return;
         const now = Date.now();
         if (now - lastFlushTs < 120) return;
         lastFlushTs = now;
-        // Fire-and-forget live block rendering as soon as each block closes
-        flushPartial(full, true).catch(() => {});
+        // Serialized live block rendering so overlapping writes never overtake each other
+        enqueueFlush(full, true).catch(() => {});
       },
     });
+    if (res && res.sessionId && typeof onSessionCreated === "function") {
+      try { onSessionCreated(res.backend || prefs.cliBackend || "", res.sessionId); } catch (_) {}
+    }
 
-    await flushPartial(res.text, false);
+    await enqueueFlush(res.text, false);
     return streamedIds.size;
+  }
+
+  function getTrText(val) {
+    if (global.ZoteroAgentLangUtils && typeof global.ZoteroAgentLangUtils.getTranslationText === "function") {
+      return global.ZoteroAgentLangUtils.getTranslationText(val);
+    }
+    if (val === undefined || val === null) return "";
+    if (typeof val === "string") return val.trim();
+    if (typeof val === "object") return String(val.text || val.translation || "").trim();
+    return "";
   }
 
   async function translateAll({
@@ -369,14 +486,16 @@
     prefs,
     signal,
     force = false,
+    concurrencyOverride = undefined,
     onProgress = null,
     onUpdate = null,
+    onSessionCreated = null,
   }) {
     const translatable = (blocks || []).filter(isTranslatableBlock);
     const translations = Object.assign({}, existingTranslations);
     const pending = force
       ? translatable.slice()
-      : translatable.filter((b) => !translations[b.id] || !String(translations[b.id]).trim());
+      : translatable.filter((b) => !getTrText(translations[b.id]));
 
     if (force) {
       for (const b of translatable) delete translations[b.id];
@@ -395,7 +514,18 @@
     }
 
     const rawLimit = Number(prefs.translateChunkChars ?? 0);
-    const chunks = groupBlocksIntoChunks(pending, rawLimit);
+    const totalPendingChars = pending.reduce((sum, b) => sum + String((b && (b.md || b.text)) || "").length, 0);
+    const effectiveLimit =
+      rawLimit > 0 ? rawLimit : totalPendingChars > 10000 ? 6000 : 0;
+    const chunks = groupBlocksIntoChunks(pending, effectiveLimit);
+    const rawConc =
+      concurrencyOverride !== undefined
+        ? parseInt(concurrencyOverride, 10)
+        : parseInt(prefs.repairConcurrency, 10);
+    const concurrency = Math.max(
+      1,
+      Math.min(50, Number.isFinite(rawConc) ? rawConc : 20, chunks.length || 1),
+    );
     const targetLang = prefs.targetLang || "简体中文";
     const sys = buildTranslateSystemPrompt(prefs, targetLang);
     const rawTimeout = Number(prefs.timeoutSeconds ?? 900);
@@ -403,91 +533,123 @@
     const timeoutSecondsOverride = rawTimeout === 0 ? 0 : Math.max(rawTimeout || 900, 1200);
     let addedTotal = 0;
 
-    for (let ci = 0; ci < chunks.length; ci++) {
-      if (signal && signal.aborted) {
-        const err = new Error("已暂停全文翻译");
-        err.name = "AbortError";
-        throw err;
-      }
-      const chunk = chunks[ci];
-      const progressMeta =
-        chunks.length === 1
-          ? { mode: "full" }
-          : { chunkIndex: ci + 1, chunkCount: chunks.length };
+    let nextChunkIdx = 0;
+    let firstErr = null;
+    const workers = Array.from({ length: concurrency }, async () => {
+      while (!firstErr) {
+        if (signal && signal.aborted) {
+          const err = new Error("已暂停全文翻译");
+          err.name = "AbortError";
+          firstErr = err;
+          break;
+        }
+        const ci = nextChunkIdx++;
+        if (ci >= chunks.length) break;
+        const chunk = chunks[ci];
+        const progressMeta =
+          chunks.length === 1
+            ? { mode: "full" }
+            : { chunkIndex: ci + 1, chunkCount: chunks.length };
 
-      if (onProgress) {
-        onProgress(
-          Object.assign(
-            {
-              done,
-              total,
-              phase: chunks.length === 1 ? "full" : "chunk",
-              blockIDs: chunk.map((b) => b.id),
-            },
+        if (onProgress) {
+          onProgress(
+            Object.assign(
+              {
+                done,
+                total,
+                phase: chunks.length === 1 ? "full" : "chunk",
+                blockIDs: chunk.map((b) => b.id),
+              },
+              progressMeta,
+            ),
+          );
+        }
+
+        try {
+          addedTotal += await runChunkWithStreaming({
+            chunk,
+            glossary,
+            targetLang,
+            sys,
+            runner,
+            prefs,
+            signal,
+            translations,
+            getDone,
+            setDone,
+            total,
             progressMeta,
-          ),
-        );
-      }
+            onProgress,
+            onUpdate,
+            onSessionCreated,
+            timeoutSecondsOverride,
+          });
+        } catch (e) {
+          if (e && e.name === "AbortError") {
+            firstErr = e;
+            break;
+          }
+          if (!firstErr) firstErr = e;
+          break;
+        }
 
-      addedTotal += await runChunkWithStreaming({
-        chunk,
-        glossary,
-        targetLang,
-        sys,
-        runner,
-        prefs,
-        signal,
-        translations,
-        getDone,
-        setDone,
-        total,
-        progressMeta,
-        onProgress,
-        onUpdate,
-        timeoutSecondsOverride,
-      });
-
-      if (onProgress) {
-        onProgress(
-          Object.assign({ done, total, phase: "chunk-done" }, progressMeta),
-        );
+        if (onProgress) {
+          onProgress(
+            Object.assign({ done, total, phase: "chunk-done" }, progressMeta),
+          );
+        }
       }
-    }
+    });
+    await Promise.all(workers);
+    if (firstErr) throw firstErr;
 
     // Automatic continuation pass only if any blocks remain untranslated after direct pass
     // (e.g. a very long book hitting a provider output cap), up to 4 rounds with progress check.
     if (!rawLimit || rawLimit <= 0) {
       for (let round = 1; round <= 4; round++) {
-        const remaining = translatable.filter(
-          (b) => !translations[b.id] || !String(translations[b.id]).trim(),
-        );
+        const remaining = translatable.filter((b) => !getTrText(translations[b.id]));
         if (!remaining.length) break;
         if (signal && signal.aborted) {
           const err = new Error("已暂停全文翻译");
           err.name = "AbortError";
           throw err;
         }
-        const progressMeta = { mode: "continue", round };
-        if (onProgress) {
-          onProgress(Object.assign({ done, total, phase: "continue" }, progressMeta));
-        }
-        const added = await runChunkWithStreaming({
-          chunk: remaining,
-          glossary,
-          targetLang,
-          sys,
-          runner,
-          prefs,
-          signal,
-          translations,
-          getDone,
-          setDone,
-          total,
-          progressMeta,
-          onProgress,
-          onUpdate,
-          timeoutSecondsOverride,
-        });
+        const remChars = remaining.reduce((sum, b) => sum + String((b && (b.md || b.text)) || "").length, 0);
+        const remChunks = remChars > 10000 ? groupBlocksIntoChunks(remaining, 6000) : [remaining];
+        let added = 0;
+        let remIdx = 0;
+        const remWorkers = Array.from(
+          { length: Math.min(concurrency, remChunks.length || 1) },
+          async () => {
+            while (!(signal && signal.aborted)) {
+              const ri = remIdx++;
+              if (ri >= remChunks.length) break;
+              const progressMeta = { mode: "continue", round };
+              if (onProgress) {
+                onProgress(Object.assign({ done, total, phase: "continue" }, progressMeta));
+              }
+              added += await runChunkWithStreaming({
+                chunk: remChunks[ri],
+                glossary,
+                targetLang,
+                sys,
+                runner,
+                prefs,
+                signal,
+                translations,
+                getDone,
+                setDone,
+                total,
+                progressMeta,
+                onProgress,
+                onUpdate,
+                onSessionCreated,
+                timeoutSecondsOverride,
+              });
+            }
+          },
+        );
+        await Promise.all(remWorkers);
         addedTotal += added;
         if (added === 0) break;
       }

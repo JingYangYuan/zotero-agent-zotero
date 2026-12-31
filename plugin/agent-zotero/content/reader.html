@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Agent-Zotero · 双语阅读</title>
+  <link rel="stylesheet" href="shared-reader-agent.css?v=0.99.0" />
   <link rel="stylesheet" href="reader.css?v=0.99.0-xplat9" />
 </head>
 <body class="mode-stacked">
@@ -147,6 +148,7 @@
           <button id="mi-export-html">导出离线双语 HTML 附件</button>
           <button id="mi-export-md">导出双语 Markdown 附件</button>
           <hr />
+          <button id="mi-ai-clean">Agent 全篇精校排版</button>
           <button id="mi-reparse">重新解析 PDF（当前默认引擎）</button>
           <button id="mi-reparse-img">重新解析并提取图片</button>
           <button id="mi-retranslate">强制重译全部段落</button>
@@ -298,6 +300,17 @@
 
   <!-- Floating Return Pill after jumping to a reference -->
   <button id="ref-return-pill" type="button" class="zr-ref-return" hidden title="返回刚才的引用段落（Alt+←）">↩ 返回原文</button>
+
+  <!-- Centered MinerU Parse Error / Fallback Modal -->
+  <div id="mineru-alert-modal" class="zr-alert-backdrop" role="alertdialog" aria-modal="true" aria-labelledby="mineru-alert-title" hidden>
+    <div class="zr-alert-card">
+      <div id="mineru-alert-title" class="zr-alert-title">无法使用双语全文阅读</div>
+      <div id="mineru-alert-body" class="zr-alert-body"></div>
+      <div class="zr-alert-foot">
+        <button id="mineru-alert-ok" type="button" class="zr-btn zr-btn-accent">返回原 PDF</button>
+      </div>
+    </div>
+  </div>
 
   <script src="reader.js?v=0.99.0-xplat9"></script>
 </body>

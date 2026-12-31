@@ -184,5 +184,11 @@ MCP stdio 传输 = 按行分隔的 JSON-RPC 2.0，手写 300 行 Node 脚本（�
 ## 5. v0.9.0：Zotero 11 适配、工具精简重构与去令牌（2026-12-23）
 
 - **Zotero 11 / Firefox 153 适配**：升级 `strict_max_version` 至 `11.*`；`bootstrap.js` 对插件内置脚本改用 `loadSubScriptWithOptions(..., { allowUnsafeURL: true })`；`prefs.js` 对 XUL `disabled`/`hidden` 改用 `toggleAttribute` 布尔属性语义。
-- **34 → 11 工具合并**：插件内置 HTTP API 保留 34 路由向后兼容；MCP 桥接层移除碎片化与旧工具名，按 `只读(6) / 非破坏性写入(4) / 破坏性删除(1)` 合并为 11 个工具（`--tools=core` 为 7 个，`--tools=readonly` 为 6 个），消除同工具混用读写/破坏性权限的隐患，并进一步压缩 `tools/list` 上下文占用。
-- **移除本地访问令牌**：插件绑定 `127.0.0.1` 且 Zotero 本身自带 Host 校验与浏览器请求拦截，取消本地 Bearer 令牌生成、401 鉴权与多端令牌同步流程，保留作用域开关、库白名单与外部 MinerU OCR API Token。
+- **34 → 11 工具合并**：插件内置 HTTP API 保留 35 路由向后兼容；MCP 桥接层移除碎片化与旧工具名，按 `只读(6) / 非破坏性写入(4) / 破坏性删除(1)` 合并为 11 个工具（`--tools=core` 为 7 个，`--tools=readonly` 为 6 个），消除同工具混用读写/破坏性权限的隐患，并进一步压缩 `tools/list` 上下文占用。
+- **移除本地访问令牌**：插件绑定 `127.0.0.1` 且 Zotero 本身自带 Host 校验与浏览器请求拦截，取消本地 Bearer 令牌生成、401 鉴权与多端令牌同步流程，保留作用域开关（6 项默认开）、库白名单（覆盖个人库与群组库，拒绝 feed 库）与外部 MinerU OCR API Token。
+
+## 6. v0.99.0：共享内核与跨层可靠性加固（2026-12-30）
+
+- **共享内核 `plugin/shared/`**：抽离 `platform.js`、`prefs-store.js`（隔离 `global=false/true` 分支）、`lang-utils.js`、`mineru-store.js`（单一 Token 文件置于 `zotero-agent-mcp/mineru-token`，脱离缓存清理目录）、`mineru-client.js`、`client-ids.js`、`prefs-ui.js`。
+- **HTTP/MCP 对齐（35 路由 / 11 工具）**：含 `GET /zotero-agent-mcp/item/:key/companion` 与 `POST /zotero-agent-mcp/item/:key/annotations`（`ctx.data`、`isAnnotation()`、`requireEditable()`）；整库删标签上限为 `200`；`--tools` 非法值 fail-closed 报错退出；`source="zotero"` 严禁触发云端 OCR；已缓存 MinerU 结果不受 `scope-files` 拦截；客户端接入取消自动 `.zotero-agent-mcp.bak` 备份；仅内嵌伴读 CLI `core`/`full` 调用对删除操作弹 Zotero 确认框，外部 MCP 保持无弹窗直通。
+- **云同步与缓存真值模型**：按 `质量等级 → autoCleanedVersion → Date.parse(updatedAt)` 排序（不再盲比块数）；译文/术语/批注支持条目级 `updatedAt` LWW 与 `_tombstones` 墓碑合并；`_cacheStatMemo` 改存 FNV-1a 哈希+长度（LRU 200）；`saveChildAttachment` 使用唯一临时文件防竞态。

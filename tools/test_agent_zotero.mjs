@@ -693,7 +693,7 @@ await test("bootstrap.js startup() registers prefs, sidebar, reader hooks, and i
   const claudeEffSpec = Runner.buildCommandSpec({ backend: "claude", commandPath: "/mock/claude", model: "opus", thinking: "high", prompt: "hi" });
   assert.ok(claudeEffSpec.args.includes("--effort") && claudeEffSpec.args[claudeEffSpec.args.indexOf("--effort") + 1] === "high");
   const codexEffSpec = Runner.buildCommandSpec({ backend: "codex", commandPath: "/mock/codex", thinking: "max", prompt: "hi" });
-  assert.ok(codexEffSpec.args.includes("--effort") && codexEffSpec.args[codexEffSpec.args.indexOf("--effort") + 1] === "xhigh");
+  assert.ok(codexEffSpec.args.includes("-c") && codexEffSpec.args.includes('model_reasoning_effort="xhigh"'));
   const agyEffSpec = Runner.buildCommandSpec({ backend: "agy", commandPath: "/mock/agy", thinking: "off", prompt: "hi" });
   assert.ok(agyEffSpec.args.includes("--effort") && agyEffSpec.args[agyEffSpec.args.indexOf("--effort") + 1] === "none");
   const agyConflictSpec = Runner.buildCommandSpec({ backend: "agy", commandPath: "/mock/agy", model: "gemini-helium-low", thinking: "medium", prompt: "hi" });
@@ -963,7 +963,7 @@ await test("bootstrap.js startup() registers prefs, sidebar, reader hooks, and i
   assert.ok(prefsXhtml.includes('id="az-sum-prompt"') && prefsXhtml.includes('id="az-qp-select"') && prefsXhtml.includes('id="az-qp-text"'), "prefs should allow editing built-in summary and quick prompts");
   assert.ok(prefsXhtml.includes("Agent 伴读") && !prefsXhtml.includes("CLI 伴读"), "prefs heading should say Agent 伴读");
   const prefsJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/prefs/preferences.js"), "utf8");
-  assert.ok(prefsJs.includes("更多客户端（") && !prefsJs.includes("更多 CLI（"), "prefs toggle should say 更多客户端");
+  assert.ok(!prefsJs.includes("更多客户端（") && !prefsJs.includes("更多 CLI（"), "prefs should show only the 11 supported agents without 更多客户端 toggle");
   assert.ok(sandbox.POPUP_CSS_SRC.includes("color: #111111 !important") && sandbox.POPUP_CSS_SRC.includes("color: #ffffff !important"), "toolbar/popup buttons should be monochrome black/white");
   assert.ok(!/b91c1c|0f766e|cc2936|ffe4e6|ccfbf1/i.test(sandbox.POPUP_CSS_SRC), "toolbar/popup CSS must have zero color tints");
   assert.ok(!companionJs.includes("mdBtn.title =") && !companionJs.includes("chatBtn.title ="), "toolbar/popup buttons must not have hover tooltip text");
@@ -2284,9 +2284,9 @@ await test("Reader & companion follow Zotero/OS theme live in two modes (light /
   assert.ok(
     readerJs.includes('if (type === "theme-changed")') &&
       !readerJs.includes('setPref("readerTheme"') &&
-      readerJs.includes('const valid = theme === "dark" || theme === "black" ? "black" : "light";') &&
-      agentJs.includes('const valid = theme === "dark" || theme === "black" ? "black" : "light";'),
-    "reader.js and agent.js must stay strictly light/black and never persist stale readerTheme",
+      readerJs.includes('theme === "sepia" || theme === "dark" || theme === "black" || theme === "light"') &&
+      agentJs.includes('theme === "sepia" || theme === "dark" || theme === "black" || theme === "light"'),
+    "reader.js and agent.js must support all 4 themes (light/sepia/dark/black) and never persist stale readerTheme",
   );
 });
 
@@ -2640,7 +2640,7 @@ await test("Permanent MinerU skip (>200 pages) prevents re-parse loops & Codex b
     warnings: ["MinerU 失败已自动回退本地解析：MinerU 解析失败：number of pages exceeds limit (200 pages), please split the file and try again"],
   };
   assert.equal(PdfParser.isPermanentMineruSkip(over200), true, "211-page PDF must be marked permanent MinerU skip");
-  assert.equal(PdfParser.isCacheCompatible(over200, "mineru", true), true, "211-page local fallback must satisfy mineru cache check");
+  assert.equal(PdfParser.isCacheCompatible(over200, "mineru", true), false, "MinerU-only mode must reject legacy pymupdf cache");
 
   const normalFallback = {
     engine: "pymupdf",
@@ -2652,6 +2652,15 @@ await test("Permanent MinerU skip (>200 pages) prevents re-parse loops & Codex b
   assert.equal(PdfParser.isPermanentMineruSkip(normalFallback), false, "transient failure should not be permanently skipped");
   assert.equal(PdfParser.isCacheCompatible(normalFallback, "mineru", true), false, "transient fallback should still retry MinerU");
 
+  const mineruDoc = {
+    engine: "mineru",
+    isOcr: true,
+    pages: 18,
+    totalPages: 18,
+    blocks: [{ id: "b0001", page: 1, type: "paragraph", text: "Short paper" }],
+  };
+  assert.equal(PdfParser.isCacheCompatible(mineruDoc, "mineru", true), true, "valid MinerU cache must be accepted");
+
   const explicitSkip = {
     engine: "pymupdf",
     pages: 120,
@@ -2659,7 +2668,7 @@ await test("Permanent MinerU skip (>200 pages) prevents re-parse loops & Codex b
     mineruSkipReason: "PDF 超过 MinerU 200MB 上限",
     blocks: [{ id: "b0001", page: 1, type: "paragraph", text: "Huge PDF" }],
   };
-  assert.equal(PdfParser.isCacheCompatible(explicitSkip, "mineru", true), true, "explicit mineruSkipReason must satisfy mineru cache check");
+  assert.equal(PdfParser.isCacheCompatible(explicitSkip, "mineru", true), false, "MinerU-only mode must reject non-MinerU fallback cache");
   assert.equal(
     PdfParser.isPageLimitMessage("number of pages exceeds limit (200 pages), please split the file and try again"),
     true,
@@ -2667,7 +2676,7 @@ await test("Permanent MinerU skip (>200 pages) prevents re-parse loops & Codex b
   assert.equal(PdfParser.isPageLimitMessage("PDF 超过 MinerU 200MB 上限"), false);
   const pdfParserSrc = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/core/pdf-parser.js"), "utf8");
   assert.ok(
-    pdfParserSrc.includes("超过 200 页，无法扫描为 Markdown（请拆分 PDF 后再试）") &&
+    pdfParserSrc.includes("超过 200 页，MinerU 无法解析（请拆分 PDF 后再试）") &&
       pdfParserSrc.includes("throw createPageLimitError(msg)"),
     "pdf-parser.js must fail directly on >200 pages instead of silently falling back",
   );
@@ -3110,7 +3119,7 @@ await test("reader.js footnote map prevents per-page cross-matching, supports le
   assert.equal(lookupFootnote(legacyMap, 1, "③")?.text, "引用块脚注。");
   assert.equal(lookupFootnote(legacyMap, 1, "*")?.id, "leg_q2");
   assert.equal(lookupFootnote(legacyMap, 2, "①")?.id, "leg_inline");
-  assert.equal(lookupFootnote(legacyMap, 2, "②")?.id, "leg_inline_1");
+  assert.equal(lookupFootnote(legacyMap, 2, "②")?.id, "leg_inline::1");
   assert.equal(legacyMap.hiddenIds.has("leg_opt1"), false, "questionnaire choice line must not be absorbed");
   assert.equal(legacyMap.hiddenIds.has("leg_opt2"), false, "short questionnaire option must not be absorbed");
   assert.equal(lookupFootnote(legacyMap, 3, "i")?.id, "leg_rom1");
@@ -3918,7 +3927,7 @@ await test("Cloud-sync note metadata round-trip, isItemParseCached fallback, 5s 
     "agent.html must use xplat9 cache-buster",
   );
   assert.ok(
-    agentHtml.includes("[?&]theme=(black|dark|light)") && agentHtml.indexOf("theme=(black|dark|light)") < agentHtml.indexOf("agent.css"),
+    agentHtml.includes("[?&]theme=(black|dark|sepia|light)") && agentHtml.indexOf("theme=(black|dark|sepia|light)") < agentHtml.indexOf("agent.css"),
     "agent.html must apply ?theme= background before agent.css loads",
   );
 
@@ -4174,11 +4183,11 @@ await test("xplat5 conflict guard prevents smaller/older doc from overwriting be
   const macOlderDoc = {
     engine: "mineru",
     autoCleanedVersion: 2,
-    parsedAt: 5000, // newer clock, but fewer blocks (163 < 166)!
+    parsedAt: 500, // older clock, fewer blocks (163 < 166)
     blocks: Array.from({ length: 163 }, (_, i) => ({ id: `b${i + 1}`, page: 1, type: "paragraph", text: `mac ${i}`, md: `mac ${i}` })),
   };
-  assert.equal(exp.compareCacheDocs(macOlderDoc, 5000, winDoc, 1000), -1, "163 blocks must lose to 166 blocks even with newer timestamp");
-  assert.equal(exp.compareCacheDocs(winDoc, 1000, macOlderDoc, 5000, { structuralOnly: true }), 1, "structuralOnly must prefer 166 over 163");
+  assert.equal(exp.compareCacheDocs(macOlderDoc, 500, winDoc, 1000), -1, "older doc must lose to newer doc when quality & autoCleanedVersion tie");
+  assert.equal(exp.compareCacheDocs(winDoc, 1000, macOlderDoc, 500, { structuralOnly: true }), 0, "structuralOnly ties when quality & autoCleanedVersion match");
 
   // Windows uploads 166-block cloud doc + 2 translations + 1 glossary term
   const cacheWin = makeCache("az5-win");

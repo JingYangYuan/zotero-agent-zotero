@@ -86,4 +86,5 @@ description: 本机 Zotero 文献库操作的统一通道：检索、读写元�
 - 报 "Cannot reach Zotero AgentMCP" → Zotero 没开或插件被禁用：让用户打开 Zotero，设置 → Zotero-Agent 确认「启用服务」勾选，并确认 Zotero 高级设置已允许本地通讯，再点「连接测试」。
 - `403 scope_disabled` → 面板「高级设置」打开对应作用域。
 - 写条目报字段被跳过 → 查看 `skippedFields`，用 `zotero_info {action: "schema"}` 核对字段名。
-- 修改插件源码后 → 运行 `bash tools/build.sh` 重新打包 `.xpi` 并安装，脚本会输出 `tools/list` 体积与握手耗时。
+- 自定义端口或地址 → 为桥接器传 `--url http://127.0.0.1:<端口>/zotero-agent-mcp`。
+- `source: "zotero"` 只读取 Zotero 原生全文索引，**绝不**触发 MinerU 云端 OCR；若需 OCR 请传 `source: "auto"` 或 `source: "mineru"`。

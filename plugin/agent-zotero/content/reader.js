@@ -3,6 +3,13 @@
 (function () {
   "use strict";
 
+  function getTrText(val) {
+    if (val === undefined || val === null) return "";
+    if (typeof val === "string") return val.trim();
+    if (typeof val === "object") return String(val.text || val.translation || "").trim();
+    return "";
+  }
+
   const state = {
     bridge: null,
     md: null,
@@ -26,6 +33,8 @@
     stackGap: 8,
     colGap: 28,
     drawerWidth: 380,
+    cleaning: false,
+    cleanStateEventSeen: false,
     translating: false,
     jumpHighlightTimer: null,
     modeAnimSeq: 0,
@@ -417,19 +426,22 @@
   }
 
   function applyTheme(theme) {
-    const valid = theme === "dark" || theme === "black" ? "black" : "light";
+    const valid =
+      theme === "sepia" || theme === "dark" || theme === "black" || theme === "light"
+        ? theme
+        : "light";
     document.documentElement.setAttribute("data-theme", valid);
   }
 
   const VALID_FONTS = ["serif", "sans", "song", "kai", "hei", "fangsong", "georgia", "mono"];
 
-  function applyFontFamily(font) {
+  function applyFontFamily(font, persist = true) {
     const valid = VALID_FONTS.includes(font) ? font : "serif";
     document.documentElement.setAttribute("data-font", valid);
     document.querySelectorAll("[data-font-pick]").forEach((b) => {
       b.classList.toggle("active", b.dataset.fontPick === valid);
     });
-    if (state.bridge) state.bridge.setPref("readerFont", valid);
+    if (persist && state.bridge) state.bridge.setPref("readerFont", valid);
   }
 
   function applyAlign(align, persist = true) {
@@ -477,7 +489,13 @@
     const blocks = (doc && doc.blocks) || [];
     const tr = translations || {};
     const translatable = blocks.filter(isTranslatableBlock);
-    const done = translatable.filter((b) => tr[b.id] && String(tr[b.id]).trim()).length;
+    const done = translatable.filter((b) => {
+      const v = tr[b.id];
+      if (v === undefined || v === null) return false;
+      if (typeof v === "string") return Boolean(v.trim());
+      if (typeof v === "object") return Boolean(String(v.text || v.translation || "").trim());
+      return false;
+    }).length;
     return { done, total: translatable.length, missing: translatable.length - done };
   }
 
@@ -875,12 +893,12 @@
           for (let li = 0; li < lines.length; li++) {
             const pLead = parsedLeads[li];
             if (pLead && pLead.num) {
-              lastFn = pushEntry(idx === 0 ? b.id : `${b.id}_${idx}`, b.page, pLead);
+              lastFn = pushEntry(idx === 0 ? b.id : `${b.id}::${idx}`, b.page, pLead);
               idx++;
             } else if (lastFn) {
               lastFn.text = `${lastFn.text} ${lines[li]}`.trim();
             } else {
-              lastFn = pushEntry(idx === 0 ? b.id : `${b.id}_${idx}`, b.page, { num: "", label: "注", text: lines[li] });
+              lastFn = pushEntry(idx === 0 ? b.id : `${b.id}::${idx}`, b.page, { num: "", label: "注", text: lines[li] });
               idx++;
             }
           }
@@ -894,7 +912,7 @@
           for (let idx = 0; idx < inlineParts.length; idx++) {
             const pLead = parseFootnoteLead(inlineParts[idx]);
             if (pLead && pLead.num) {
-              lastFn = pushEntry(idx === 0 ? b.id : `${b.id}_${idx}`, b.page, pLead);
+              lastFn = pushEntry(idx === 0 ? b.id : `${b.id}::${idx}`, b.page, pLead);
             }
           }
           continue;
@@ -1192,12 +1210,12 @@
     const parts = [];
     for (const rawId of ids) {
       if (!rawId) continue;
-      let tr = state.translations[rawId];
+      let tr = getTrText(state.translations[rawId]);
       if (!tr && String(rawId).includes("::")) {
         const [baseId, idxStr] = String(rawId).split("::");
-        const baseTr = state.translations[baseId];
+        const baseTr = getTrText(state.translations[baseId]);
         if (baseTr) {
-          const lines = String(baseTr)
+          const lines = baseTr
             .split(/\n+/)
             .map((s) => s.trim())
             .filter(Boolean);
@@ -1205,10 +1223,10 @@
           if (!Number.isNaN(idx) && lines[idx]) tr = lines[idx];
         }
       }
-      if (!tr || !String(tr).trim()) continue;
-      const pLead = parseFootnoteLead(String(tr).trim());
+      if (!tr) continue;
+      const pLead = parseFootnoteLead(tr);
       if (pLead && pLead.num && fn.num && pLead.num === fn.num) parts.push(pLead.text);
-      else parts.push(String(tr).trim());
+      else parts.push(tr);
     }
     return parts.join("\n\n");
   }
@@ -2550,7 +2568,7 @@
       for (let j = idx - 1; j >= 0; j--) {
         const pb = blocks[j];
         if (!pb || state.footnoteMap.hiddenIds.has(pb.id) || pb.type === "footnote") continue;
-        return isTr ? state.translations[pb.id] || "" : pb.md || pb.text || "";
+        return isTr ? getTrText(state.translations[pb.id]) : pb.md || pb.text || "";
       }
       return "";
     };
@@ -2559,8 +2577,8 @@
 
     const bIdx = findBlockIdx(blockId);
     const prevTrUnclosed = bIdx > 0 && hasTrailingUnclosedCit(prevNonHiddenText(bIdx, true));
-    const tr = state.translations[blockId];
-    if (tr && String(tr).trim()) {
+    const tr = getTrText(state.translations[blockId]);
+    if (tr) {
       dst.classList.remove("is-empty");
       dst.innerHTML = renderMdSafe(tr);
       const b = bIdx >= 0 ? blocks[bIdx] : null;
@@ -2822,7 +2840,7 @@
     if (!col) return false;
     const isDst = col.classList.contains("cc-col-dst");
     if (state.viewMode === "source" && isDst) return false;
-    if (state.viewMode === "target" && !isDst && !(card && card.classList.contains("blk-src-only"))) return false;
+    if (state.viewMode === "target" && !isDst && !(card && card.classList.contains("cc-block-single"))) return false;
     return true;
   }
 
@@ -3574,7 +3592,7 @@
       tr.appendChild(mkCell("note"));
       const tdDel = document.createElement("td");
       const del = document.createElement("button");
-      del.className = "cc-icon-btn";
+      del.className = "zr-icon-btn";
       del.textContent = "✕";
       del.addEventListener("click", () => {
         state.glossary.splice(i, 1);
@@ -3732,26 +3750,51 @@
       applyTheme(payload && payload.theme);
       return;
     }
+    if (type === "clean-state") {
+      state.cleanStateEventSeen = true;
+      state.cleaning = Boolean(payload && payload.cleaning);
+      if (!state.cleaning && !state.translating && $("progress-text")?.textContent && /精校/.test($("progress-text").textContent) && !/完成|未完成|失败/.test($("progress-text").textContent)) {
+        clearProgressBar();
+      }
+      return;
+    }
     if (type === "status") {
       const txt = String(payload?.text || "").trim();
-      if ($("loading-state") && !$("loading-state").hidden && txt) {
+      const isLoadingVisible = Boolean($("loading-state") && !$("loading-state").hidden);
+      if (isLoadingVisible && txt) {
         $("loading-text").textContent = txt;
       }
       clearTimeout(state.statusHideTimer);
       if (!txt || /^已就绪$/.test(txt)) {
-        if (!state.translating) clearProgressBar();
+        if (!state.translating && !state.cleaning) clearProgressBar();
         return;
       }
       const isErrorNotice = /失败|出错|超限|错误/.test(txt);
       const isDoneNotice =
         !isErrorNotice && /完成|已保存|已修复|已恢复|已提取|已补全|已暂停|已从云同步|已从同步笔记|恢复缓存|补全译文/.test(txt);
-      const isActiveNotice = !isDoneNotice && !isErrorNotice && /正在|后台|第\s*\d+\/\d+\s*批|准备/.test(txt);
+      const isActiveNotice =
+        !isDoneNotice &&
+        !isErrorNotice &&
+        /正在|后台|第\s*\d+\/\d+\s*批|准备|MinerU|云端|解析中|提取中|排队|上传|下载|扫描|翻译中|净化|精校|处理中|…|\.\.\./.test(txt);
+      // While the centered loading spinner is visible, avoid showing a duplicate bouncing bar on top
+      if (isLoadingVisible && !isErrorNotice) {
+        clearProgressBar();
+        return;
+      }
       if (isDoneNotice && state.translating) {
         showToast(txt, 3000);
         return;
       }
-      $("progress-wrap").hidden = false;
-      $("progress-text").textContent = txt;
+      if ($("progress-wrap").hidden) $("progress-wrap").hidden = false;
+      if ($("progress-text").textContent !== txt) $("progress-text").textContent = txt;
+      const batchMatch = txt.match(/（(\d+)\/(\d+)\s*批）/);
+      if (batchMatch && $("progress-bar")) {
+        const bDone = Number(batchMatch[1]) || 0;
+        const bTotal = Number(batchMatch[2]) || 0;
+        if (bTotal > 0) {
+          $("progress-bar").style.setProperty("--pct", `${Math.round((bDone / bTotal) * 100)}%`);
+        }
+      }
       if (isDoneNotice || isErrorNotice || !isActiveNotice) {
         const delay = isErrorNotice ? 6000 : 3000;
         state.statusHideTimer = setTimeout(() => {
@@ -3764,6 +3807,9 @@
     }
     if (type === "glossary" && Array.isArray(payload)) {
       state.glossary = payload;
+      if ($("glossary-modal") && !$("glossary-modal").hidden) {
+        renderGlossaryRows();
+      }
       showToast(`已自动提取 ${payload.length} 条专业术语`);
       return;
     }
@@ -3788,7 +3834,7 @@
     if (type === "doc-ready" && payload && Array.isArray(payload.blocks)) {
       state.doc = payload;
       $("loading-state").hidden = true;
-      if (!state.translating) {
+      if (!state.translating && !state.cleaning) {
         clearProgressBar();
       }
       renderBlocks();
@@ -3813,6 +3859,12 @@
       clearProgressBar();
       if ($("warn-banner")?.dataset?.kind === "translate-error") {
         clearWarnBanner();
+      }
+      for (const id of Object.keys(state.translations)) {
+        if (id.startsWith("_")) continue;
+        updateBlockTranslation(id);
+        updateOutlineItemTranslation(id);
+        updateFootnoteRowTranslation(id);
       }
       renderOutline();
       updateMetaBar();
@@ -4138,7 +4190,7 @@
       }
     });
     $("btn-save-glossary").addEventListener("click", async () => {
-      const clean = state.glossary.filter((g) => g.term.trim() && g.translation.trim());
+      const clean = state.glossary.filter((g) => g.term.trim() && (g.translation.trim() || g.note.trim()));
       state.glossary = await state.bridge.saveGlossary(clean);
       $("glossary-modal").hidden = true;
       showToast(`已保存 ${state.glossary.length} 条术语`);
@@ -4187,6 +4239,23 @@
         showToast("已导出双语 Markdown 子附件");
       } catch (e) {
         showToast(`导出失败：${e.message || e}`, 4000);
+      }
+    });
+    $("mi-ai-clean")?.addEventListener("click", async () => {
+      if (!state.bridge || typeof state.bridge.cleanDocWithAgent !== "function") return;
+      if (state.cleaning) {
+        showToast("正在后台执行 Agent 精校排版，请稍候…");
+        return;
+      }
+      state.cleaning = true;
+      if ($("progress-wrap")) $("progress-wrap").hidden = false;
+      if ($("progress-text")) $("progress-text").textContent = "正在后台 AI 全篇精校…";
+      try {
+        await state.bridge.cleanDocWithAgent({ force: true });
+      } catch (e) {
+        showToast(`Agent 精校失败：${e.message || e}`, 4000);
+      } finally {
+        state.cleaning = false;
       }
     });
     $("mi-reparse").addEventListener("click", () => loadOrParsePDF(true, false));
@@ -4303,7 +4372,7 @@
       setTimeout(() => {
         const sel = window.getSelection();
         const txt = sel ? sel.toString().trim() : "";
-        if (!txt || txt.length < 2) {
+        if (!sel || sel.isCollapsed || sel.rangeCount === 0 || !txt || txt.length < 2) {
           pill.hidden = true;
           return;
         }
@@ -4585,14 +4654,50 @@
 
   let _fallbackTriggered = false;
 
+  function showCenteredFallbackModal(title, message) {
+    const modal = $("mineru-alert-modal");
+    const titleEl = $("mineru-alert-title");
+    const bodyEl = $("mineru-alert-body");
+    const okBtn = $("mineru-alert-ok");
+    if (!modal || !okBtn) return Promise.resolve();
+    if (titleEl) titleEl.textContent = title || "无法使用双语全文阅读";
+    if (bodyEl) bodyEl.textContent = message || "";
+    modal.hidden = false;
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        modal.hidden = true;
+        okBtn.removeEventListener("click", finish);
+        document.removeEventListener("keydown", onKey);
+        resolve();
+      };
+      const onKey = (ev) => {
+        if (ev.key === "Escape" || ev.key === "Enter") {
+          ev.preventDefault();
+          finish();
+        }
+      };
+      okBtn.addEventListener("click", finish);
+      document.addEventListener("keydown", onKey);
+      try { okBtn.focus(); } catch (_) {}
+    });
+  }
+
   async function loadOrParsePDF(force = false, extractImages = undefined) {
+    const hadValidDoc = Boolean(state.doc && Array.isArray(state.doc.blocks) && state.doc.blocks.length);
+    const keepExistingOnFail = Boolean(force && hadValidDoc);
     resetLoadingState();
-    $("blocks-container").textContent = "";
+    if (!keepExistingOnFail) {
+      $("blocks-container").textContent = "";
+    }
     $("loading-text").textContent = force
-      ? `正在重新解析 PDF（默认 ${state.prefs.pdfParser === "mineru" ? "MinerU" : state.prefs.pdfParser || "PyMuPDF"}）…`
-      : `正在解析 PDF（默认 ${state.prefs.pdfParser === "mineru" ? "MinerU" : state.prefs.pdfParser || "PyMuPDF"}）并重排为 Markdown…`;
+      ? "正在使用 MinerU 重新解析 PDF…"
+      : "正在使用 MinerU 解析 PDF 并重排为 Markdown…";
     try {
       state.doc = await state.bridge.parsePDF({ force, extractImages });
+      _fallbackTriggered = false;
       if (typeof state.bridge.refreshAnnotations === "function") {
         try {
           const anns = await state.bridge.refreshAnnotations();
@@ -4609,29 +4714,39 @@
       } else if ($("warn-banner")?.dataset?.kind !== "translate-error") {
         clearWarnBanner();
       }
-      if (!state.translating) clearProgressBar();
+      if (!state.translating && !state.cleaning) clearProgressBar();
     } catch (e) {
       const msg = e && e.message ? e.message : String(e);
-      if (state.doc && Array.isArray(state.doc.blocks) && state.doc.blocks.length) {
-        $("loading-state").hidden = true;
-        renderBlocks();
+      if ($("loading-state")) $("loading-state").hidden = true;
+      if (keepExistingOnFail) {
         if ($("warn-text") && $("warn-banner")) {
           $("warn-text").textContent = `重新解析失败：${msg}`;
           if ($("warn-actions")) $("warn-actions").hidden = true;
-          delete $("warn-banner").dataset.kind;
+          $("warn-banner").dataset.kind = "reparse-error";
           $("warn-banner").hidden = false;
         }
         return;
       }
-      setLoadingError(`解析失败：${msg}`);
+      state.doc = null;
+      $("blocks-container").textContent = "";
+      if ($("outline-list")) $("outline-list").textContent = "";
+      const modalTitle = /未配置.*MinerU/i.test(msg)
+        ? "未配置 MinerU API Key"
+        : /超过\s*200\s*页|page\s*limit/i.test(msg)
+          ? "PDF 超过页数上限"
+          : "MinerU 解析失败";
+      await showCenteredFallbackModal(modalTitle, `${msg}\n\n点击「返回原 PDF」将切回原生 PDF 页面。`);
       if (!_fallbackTriggered && state.bridge && typeof state.bridge.fallbackToPDF === "function") {
         _fallbackTriggered = true;
         try {
           const res = await state.bridge.fallbackToPDF(msg);
           if (res && res.ok) return;
-        } catch (_) {}
+          _fallbackTriggered = false;
+        } catch (_) {
+          _fallbackTriggered = false;
+        }
       }
-      setLoadingError(`解析失败：${msg}（未能自动切回原文 PDF，请手动在 Zotero 中打开原附件）`);
+      setLoadingError(`${msg}（未能自动切回原文 PDF，请手动在 Zotero 中打开原附件）`);
     }
   }
 
@@ -4685,7 +4800,7 @@
 
       applyViewMode(state.prefs.defaultViewMode || "stacked");
       applyAllAppearance(state.prefs, false);
-      applyFontFamily(state.prefs.readerFont || "serif");
+      applyFontFamily(state.prefs.readerFont || "serif", false);
       const defaultTheme =
         theme ||
         (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
@@ -4710,9 +4825,10 @@
         } catch (e) {}
       }
 
-      const wantMineru =
-        state.prefs.pdfParser === "mineru" && Boolean(String(state.prefs.mineruApiToken || "").trim());
-      const cacheStale = wantMineru && state.doc && state.doc.engine !== "mineru";
+      const cacheStale = Boolean(state.doc && state.doc.engine !== "mineru");
+      if (!state.cleanStateEventSeen && init.cleaning) {
+        state.cleaning = true;
+      }
 
       if (state.doc && Array.isArray(state.doc.blocks) && state.doc.blocks.length && !cacheStale) {
         $("loading-state").hidden = true;
@@ -4721,10 +4837,10 @@
         }
         renderBlocks();
       } else {
+        if (cacheStale) state.doc = null;
         await loadOrParsePDF(false);
         if (shouldSkipTranslation(state.doc)) {
           applyViewMode("source", false);
-          renderBlocks();
         }
       }
 
@@ -4735,6 +4851,22 @@
         );
       }
 
+      if (state.cleaning) {
+        if ($("progress-wrap")) $("progress-wrap").hidden = false;
+        if ($("progress-text") && !$("progress-text").textContent) {
+          $("progress-text").textContent = "正在后台 AI 全篇精校…";
+        }
+        setTimeout(async () => {
+          if (!state.cleaning || !state.bridge || typeof state.bridge.getInitialState !== "function") return;
+          try {
+            const latest = await state.bridge.getInitialState();
+            if (latest && !latest.cleaning && state.cleaning) {
+              state.cleaning = false;
+              if (!state.translating) clearProgressBar();
+            }
+          } catch (e) {}
+        }, 4000);
+      }
       if (shouldSkipTranslation(state.doc)) {
         // Chinese document targeting Chinese: skip translation automatically
       } else if (init.translating) {
@@ -4754,7 +4886,15 @@
             const latest = await state.bridge.getInitialState();
             if (latest && !latest.translating && state.translating) {
               state.translating = false;
-              if (latest.translations) state.translations = Object.assign({}, latest.translations);
+              if (latest.translations) {
+                state.translations = Object.assign({}, latest.translations);
+                for (const id of Object.keys(state.translations)) {
+                  if (id.startsWith("_")) continue;
+                  updateBlockTranslation(id);
+                  updateOutlineItemTranslation(id);
+                  updateFootnoteRowTranslation(id);
+                }
+              }
               $("btn-translate").hidden = false;
               $("btn-stop-translate").hidden = true;
               clearProgressBar();

@@ -287,18 +287,27 @@ try {
     assert.match(r.result.content[0].text, new RegExp(expectedTarget));
   }
 
-  // Silent backward-compatible optional token passthrough (v0.8.x interoperability)
+  // Obsolete local token flags are not forwarded after v0.9.0+ token removal
   {
     const tokBridge = spawnBridge(["--token", "legacy-tok"]);
     try {
       await tokBridge.rpc("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test", version: "1" } });
       await tokBridge.rpc("tools/call", { name: "zotero_info", arguments: { action: "ping" } });
       const tokReq = recorded[recorded.length - 1];
-      assert.equal(tokReq.headers.authorization, "Bearer legacy-tok");
-      assert.equal(tokReq.headers["x-agent-token"], "legacy-tok");
+      assert.equal(tokReq.headers.authorization, undefined);
+      assert.equal(tokReq.headers["x-agent-token"], undefined);
     } finally {
       tokBridge.proc.kill();
     }
+  }
+
+  // Invalid --tools value fails closed with non-zero exit code (no escalation to full)
+  {
+    const badProc = spawn(process.execPath, [BRIDGE, "--tools=read-only"], {
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    const code = await new Promise((resolve) => badProc.once("close", resolve));
+    assert.equal(code, 1, "Invalid --tools value must exit with code 1");
   }
 
   // --tools=core (7) and --tools=readonly (6)
