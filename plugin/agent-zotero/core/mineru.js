@@ -248,11 +248,14 @@
           const target = global.PathUtils.join(imgDir, base);
           try {
             reader.extract(name, global.Zotero.File.pathToFile(target));
-            const uri = global.Services.io.newFileURI(global.Zotero.File.pathToFile(target)).spec;
-            imageUriMap[base] = uri;
-            md = md.split(`images/${base}`).join(uri);
-            md = md.split(`(${base})`).join(`(${uri})`);
-            md = md.split(`"${base}"`).join(`"${uri}"`);
+            // Store canonical relative paths so doc.json / cloud cache stay portable across macOS & Windows.
+            const relUri = `images/${encodeURIComponent(base).replace(/%2E/g, ".")}`;
+            imageUriMap[base] = relUri;
+            imageUriMap[name] = relUri;
+            const esc = base.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            md = md
+              .replace(new RegExp(`!\\[([^\\]]*)\\]\\((?:images[\\\\/])?${esc}\\)`, "g"), `![$1](${relUri})`)
+              .replace(new RegExp(`(<img\\b[^>]*\\bsrc=["'])(?:images[\\\\/])?${esc}(["'])`, "gi"), `$1${relUri}$2`);
             figCount++;
           } catch (e) {}
         }
@@ -2462,8 +2465,10 @@
           inReferences = false;
           refCountInSec = 0;
         }
-        const imgPath = String(item.img_path || "").split("/").pop();
-        const uri = (imgPath && imageUriMap[imgPath]) || "";
+        const imgPath = String(item.img_path || "").split(/[\\/]/).pop();
+        const rawUri = (imgPath && (imageUriMap[imgPath] || imageUriMap[item.img_path])) || (imgPath ? `images/${encodeURIComponent(imgPath).replace(/%2E/g, ".")}` : "");
+        const ref = Cache && typeof Cache.extractLocalImageRef === "function" ? Cache.extractLocalImageRef(rawUri) : null;
+        const uri = ref ? `images/${encodeURIComponent(ref.filename).replace(/%2E/g, ".")}` : rawUri;
         const cap =
           joinMetaField(rawType === "chart" ? item.chart_caption || item.image_caption : item.image_caption) ||
           joinMetaField(item.caption) ||
@@ -2471,14 +2476,20 @@
         const foot = joinMetaField(rawType === "chart" ? item.chart_footnote || item.image_footnote : item.image_footnote);
         const fullCap = [cap, foot].filter(Boolean).join("\n");
         if (!uri && !fullCap) continue;
-        blocks.push({
+        const figBlock = {
           id: `b${String(blocks.length + 1).padStart(4, "0")}`,
           page,
           type: "figure",
           section: curSection,
           text: fullCap,
           md: uri ? `![${cap}](${uri})${foot ? `\n\n${foot}` : ""}` : `_${fullCap}_`,
-        });
+        };
+        if (imgPath) figBlock.imageFile = imgPath;
+        if (Array.isArray(item.bbox) && item.bbox.length === 4 && item.bbox.every((n) => Number.isFinite(Number(n)))) {
+          figBlock.bbox = item.bbox.map((n) => Math.round(Number(n) * 10) / 10);
+          figBlock.bboxScale = 1000;
+        }
+        blocks.push(figBlock);
         continue;
       }
 
@@ -2634,8 +2645,12 @@
               if (onStatus) onStatus("检测到旧缓存文字缺失/乱码，正在自动开启 OCR 重新解析…");
               useOcr = true;
             } else if (!schemaMismatch && !optsMismatch) {
-              cachedDoc.cached = true;
-              return cachedDoc;
+              const normalizedCached =
+                Cache && typeof Cache.normalizeDocImagesToRelative === "function"
+                  ? Cache.normalizeDocImagesToRelative(cachedDoc)
+                  : cachedDoc;
+              normalizedCached.cached = true;
+              return normalizedCached;
             }
           }
         } catch (e) {}

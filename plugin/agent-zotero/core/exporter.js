@@ -288,8 +288,54 @@
   const CACHE_JSON_FILENAME = "agent-zotero-cache.json";
   const CACHE_JSON_TAG = "Agent-Zotero-Cache";
   const CACHE_ATTACHMENT_DISPLAY_TITLE = "全文阅读";
+  const CACHE_IMAGES_ZIP_FILENAME = "agent-zotero-images.zip";
+  const CACHE_IMAGES_ZIP_TAG = "Agent-Zotero-Images";
+  const CACHE_IMAGES_DISPLAY_TITLE = "全文图片";
+  const CACHE_IMAGES_MAX_BYTES = 30 * 1024 * 1024;
   const CACHE_SCHEMA_VERSION = 1;
   const _cacheStatMemo = new Map(); // fp -> { size, mtime, sig, itemKey }
+  const _imagesStatMemo = new Map(); // fp -> { size, mtime, manifestHash, itemKey }
+
+  function isCacheImagesAttachment(att) {
+    try {
+      if (!att || att.deleted || (typeof att.isAttachment === "function" && !att.isAttachment())) return false;
+      if (typeof att.hasTag === "function" && att.hasTag(CACHE_IMAGES_ZIP_TAG)) return true;
+      const fname = String(att.attachmentFilename || "");
+      if (fname === CACHE_IMAGES_ZIP_FILENAME) return true;
+      const title = typeof att.getField === "function" ? String(att.getField("title") || "") : "";
+      if (title === CACHE_IMAGES_ZIP_FILENAME) return true;
+      if (
+        title === CACHE_IMAGES_DISPLAY_TITLE &&
+        typeof att.hasTag === "function" &&
+        att.hasTag("Agent-Zotero")
+      ) {
+        return true;
+      }
+      return false;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function findExistingImagesAttachment(parentItem) {
+    try {
+      if (!parentItem || typeof parentItem.getAttachments !== "function" || !global.Zotero?.Items?.get) {
+        return null;
+      }
+      const ids = parentItem.getAttachments() || [];
+      for (const id of ids) {
+        const att = global.Zotero.Items.get(id);
+        if (isCacheImagesAttachment(att)) {
+          return att;
+        }
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function hasCacheImagesAttachment(parentItem) {
+    return Boolean(findExistingImagesAttachment(parentItem));
+  }
 
   function isCacheJSONAttachment(att) {
     try {
@@ -727,9 +773,14 @@
     return Boolean(findExistingCacheAttachment(parentItem));
   }
 
-  function sanitizeDocForCloud(doc) {
+  function sanitizeDocForCloud(doc, cacheRef = null) {
     if (!doc || typeof doc !== "object") return null;
-    const out = Object.assign({}, doc);
+    const c = cacheRef || global.CLICompanionCache;
+    const normalized =
+      c && typeof c.normalizeDocImagesToRelative === "function"
+        ? c.normalizeDocImagesToRelative(doc)
+        : doc;
+    const out = Object.assign({}, normalized);
     delete out.pdfPath;
     if (Array.isArray(out.blocks) && out.blocks.length > 0) {
       delete out.markdown;
@@ -739,8 +790,8 @@
     return out;
   }
 
-  function buildCacheBundle(parentItem, itemKey, doc, { translationsByLang = {}, glossaryByLang = {}, annotationsMap = null } = {}) {
-    const cleanDoc = sanitizeDocForCloud(doc);
+  function buildCacheBundle(parentItem, itemKey, doc, { translationsByLang = {}, glossaryByLang = {}, annotationsMap = null, cacheRef = null } = {}) {
+    const cleanDoc = sanitizeDocForCloud(doc, cacheRef);
     if (!cleanDoc || !Array.isArray(cleanDoc.blocks) || !cleanDoc.blocks.length) return null;
     const bundle = {
       schemaVersion: CACHE_SCHEMA_VERSION,
@@ -946,7 +997,7 @@
       const forceDoc = Boolean(opts && opts.forceDoc);
       const onChanged = opts && typeof opts.onChanged === "function" ? opts.onChanged : null;
       const maps = await collectLocalCacheMaps(itemKey, cache, opts);
-      const bundle = buildCacheBundle(parentItem, itemKey, doc, maps);
+      const bundle = buildCacheBundle(parentItem, itemKey, doc, Object.assign({}, maps, { cacheRef: cache }));
       if (!bundle) return null;
 
       const existing = findExistingCacheAttachment(parentItem);
@@ -981,7 +1032,7 @@
               const cmp = compareCacheDocs(bundle.doc, bundle.updatedAt, prevBundle.doc, prevBundle.updatedAt);
               // Keep existing cloud doc when it is strictly better or equally fresh (never discard a strictly newer local doc).
               if (cmp <= 0) {
-                bundle.doc = sanitizeDocForCloud(prevBundle.doc) || prevBundle.doc;
+                bundle.doc = sanitizeDocForCloud(prevBundle.doc, cache) || prevBundle.doc;
               }
             }
             const mergedSig = bundleSignature(bundle);
@@ -1264,13 +1315,356 @@
     }
   }
 
+  function fastHashBytes(bytes) {
+    const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || 0);
+    let h = 2166136261;
+    for (let i = 0; i < u8.length; i++) {
+      h ^= u8[i];
+      h = Math.imul(h, 16777619);
+    }
+    return `${u8.length}:${(h >>> 0).toString(16)}`;
+  }
+
+  function memoImagesSet(fp, entry) {
+    if (!fp) return;
+    if (_imagesStatMemo.has(fp)) _imagesStatMemo.delete(fp);
+    _imagesStatMemo.set(fp, entry);
+    while (_imagesStatMemo.size > CACHE_STAT_MEMO_MAX) {
+      const oldest = _imagesStatMemo.keys().next().value;
+      if (oldest === undefined) break;
+      _imagesStatMemo.delete(oldest);
+    }
+  }
+
+  function isSafeZipImageEntry(entryName) {
+    const name = String(entryName || "").replace(/\\/g, "/");
+    const m = name.match(/^(images|figures)\/([^/]+)$/);
+    if (!m) return null;
+    const subdir = m[1].toLowerCase();
+    const filename = m[2];
+    if (!filename || filename === "." || filename === ".." || filename.includes("\0") || filename.includes("..")) {
+      return null;
+    }
+    return { subdir, filename, relPath: `${subdir}/${filename}` };
+  }
+
+  function getZipReader() {
+    if (!global.Cc || !global.Ci || !global.Ci.nsIZipReader || !global.Zotero?.File?.pathToFile) return null;
+    return global.Cc["@mozilla.org/libjar/zip-reader;1"].createInstance(global.Ci.nsIZipReader);
+  }
+
+  function getZipWriter() {
+    if (!global.Cc || !global.Ci || !global.Ci.nsIZipWriter || !global.Zotero?.File?.pathToFile) return null;
+    return global.Cc["@mozilla.org/zipwriter;1"].createInstance(global.Ci.nsIZipWriter);
+  }
+
+  async function readImagesZipManifest(zipPath, tmpRoot) {
+    const reader = getZipReader();
+    if (!reader || !zipPath || !global.IOUtils) return null;
+    const tmpDir = global.PathUtils.join(tmpRoot, `_imgm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+    const tmpManifest = global.PathUtils.join(tmpDir, "_manifest.json");
+    try {
+      await global.IOUtils.makeDirectory(tmpDir, { ignoreExisting: true, createAncestors: true });
+      reader.open(global.Zotero.File.pathToFile(zipPath));
+      if (!reader.hasEntry("_manifest.json")) return null;
+      reader.extract("_manifest.json", global.Zotero.File.pathToFile(tmpManifest));
+      const parsed = JSON.parse(await global.IOUtils.readUTF8(tmpManifest));
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch (e) {
+      return null;
+    } finally {
+      try { reader.close(); } catch (e) {}
+      await global.IOUtils.remove(tmpDir, { recursive: true, ignoreAbsent: true }).catch(() => {});
+    }
+  }
+
+  async function upsertCacheImagesAttachment(parentItem, itemKey, doc, cache, opts = {}) {
+    if (!parentItem || !itemKey || !doc || !cache || !global.IOUtils || !global.PathUtils) return null;
+    const existing = findExistingImagesAttachment(parentItem);
+    if (!global.Zotero?.Attachments?.importFromFile && !existing) return null;
+    const getRefs = cache.collectDocImageRefs || global.CLICompanionCache?.collectDocImageRefs;
+    const getLocalPath = cache.getLocalImagePath || global.CLICompanionCache?.getLocalImagePath;
+    if (typeof getRefs !== "function" || typeof getLocalPath !== "function") return null;
+
+    const refs = getRefs(doc) || [];
+    if (!refs.length) return null;
+
+    const maxBytes = Number(opts.maxBytes) > 0 ? Number(opts.maxBytes) : CACHE_IMAGES_MAX_BYTES;
+    const filesToPack = [];
+    let totalBytes = 0;
+    for (const ref of refs) {
+      const localPath = getLocalPath(itemKey, ref);
+      if (!localPath) continue;
+      try {
+        if (!(await global.IOUtils.exists(localPath))) continue;
+        const raw = await global.IOUtils.read(localPath);
+        const u8 = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+        if (!u8.byteLength) continue;
+        totalBytes += u8.byteLength;
+        if (totalBytes > maxBytes) {
+          return null;
+        }
+        filesToPack.push({
+          relPath: ref.relPath,
+          localPath,
+          size: u8.byteLength,
+          hash: fastHashBytes(u8),
+        });
+      } catch (e) {}
+    }
+    if (!filesToPack.length) return null;
+    filesToPack.sort((a, b) => (a.relPath < b.relPath ? -1 : a.relPath > b.relPath ? 1 : 0));
+    const manifest = {
+      version: 1,
+      itemKey: String(itemKey),
+      files: filesToPack.map(({ relPath, size, hash }) => ({ relPath, size, hash })),
+    };
+    const manifestHash = fastHashString(JSON.stringify(manifest.files));
+    const onChanged = opts && typeof opts.onChanged === "function" ? opts.onChanged : null;
+    const tmpRoot =
+      typeof cache.getRootDir === "function"
+        ? global.PathUtils.join(cache.getRootDir(), "_exports")
+        : global.PathUtils.join(global.Zotero.Profile.dir, "agent-zotero-cache", "_exports");
+
+    if (existing) {
+      let fp = "";
+      try {
+        fp = typeof existing.getFilePathAsync === "function" ? await existing.getFilePathAsync() : "";
+      } catch (e) {}
+      if (fp) {
+        const prevStat = await statFileSafe(fp);
+        const memo = _imagesStatMemo.get(fp);
+        if (prevStat && memo && memo.size === prevStat.size && memo.mtime === prevStat.mtime && memo.manifestHash === manifestHash) {
+          return existing;
+        }
+        if (await global.IOUtils.exists(fp)) {
+          const prevManifest = opts.readManifest
+            ? await opts.readManifest(fp)
+            : await readImagesZipManifest(fp, tmpRoot);
+          if (prevManifest && Array.isArray(prevManifest.files)) {
+            const prevHash = fastHashString(JSON.stringify(prevManifest.files));
+            if (prevHash === manifestHash) {
+              if (prevStat) memoImagesSet(fp, { size: prevStat.size, mtime: prevStat.mtime, manifestHash, itemKey });
+              return existing;
+            }
+          }
+        }
+      } else {
+        // Attachment synced from another machine but not downloaded yet; do not overwrite blindly.
+        return existing;
+      }
+    }
+
+    await global.IOUtils.makeDirectory(tmpRoot, { ignoreExisting: true, createAncestors: true });
+    const uniq = `${String(itemKey)}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const tmpZip = global.PathUtils.join(tmpRoot, `${uniq}_${CACHE_IMAGES_ZIP_FILENAME}`);
+    const tmpManifest = global.PathUtils.join(tmpRoot, `${uniq}_manifest.json`);
+
+    try {
+      const manifestText = JSON.stringify(Object.assign({}, manifest, { manifestHash }));
+      if (typeof opts.writeZip === "function") {
+        await opts.writeZip(tmpZip, filesToPack, manifestText);
+      } else {
+        const zw = getZipWriter();
+        if (!zw) return null;
+        await global.IOUtils.writeUTF8(tmpManifest, manifestText);
+        const PR_RDWR = 0x04;
+        const PR_CREATE_FILE = 0x08;
+        const PR_TRUNCATE = 0x20;
+        const noComp = typeof zw.COMPRESSION_NONE === "number" ? zw.COMPRESSION_NONE : 0;
+        const defComp = typeof zw.COMPRESSION_DEFAULT === "number" ? zw.COMPRESSION_DEFAULT : 6;
+        zw.open(global.Zotero.File.pathToFile(tmpZip), PR_RDWR | PR_CREATE_FILE | PR_TRUNCATE);
+        try {
+          zw.addEntryFile("_manifest.json", defComp, global.Zotero.File.pathToFile(tmpManifest), false);
+          for (const f of filesToPack) {
+            const comp = /\.(?:jpe?g|png|webp|gif)$/i.test(f.relPath) ? noComp : defComp;
+            zw.addEntryFile(f.relPath, comp, global.Zotero.File.pathToFile(f.localPath), false);
+          }
+        } finally {
+          zw.close();
+        }
+      }
+
+      if (existing) {
+        const fp = typeof existing.getFilePathAsync === "function" ? await existing.getFilePathAsync() : "";
+        if (!fp) return existing;
+        try {
+          await global.IOUtils.move(tmpZip, fp);
+        } catch (e) {
+          const buf = await global.IOUtils.read(tmpZip);
+          await global.IOUtils.write(fp, buf instanceof Uint8Array ? buf : new Uint8Array(buf));
+          await global.IOUtils.remove(tmpZip, { ignoreAbsent: true }).catch(() => {});
+        }
+        const afterStat = await statFileSafe(fp);
+        if (afterStat) memoImagesSet(fp, { size: afterStat.size, mtime: afterStat.mtime, manifestHash, itemKey });
+        markAttachmentForUpload(existing);
+        if (typeof existing.addTag === "function") {
+          existing.addTag("Agent-Zotero");
+          existing.addTag(CACHE_IMAGES_ZIP_TAG);
+        }
+        if (typeof existing.saveTx === "function") {
+          await existing.saveTx();
+        }
+        if (onChanged) {
+          try { onChanged(existing); } catch (e) {}
+        }
+        return existing;
+      }
+
+      const att = await global.Zotero.Attachments.importFromFile({
+        file: tmpZip,
+        parentItemID: parentItem.id,
+        title: CACHE_IMAGES_ZIP_FILENAME,
+        contentType: "application/zip",
+      });
+      if (att) {
+        try {
+          if (typeof att.setField === "function") {
+            att.setField("title", CACHE_IMAGES_DISPLAY_TITLE);
+          }
+          markAttachmentForUpload(att);
+          if (typeof att.addTag === "function") {
+            att.addTag("Agent-Zotero");
+            att.addTag(CACHE_IMAGES_ZIP_TAG);
+          }
+          if (typeof att.saveTx === "function") {
+            await att.saveTx();
+          }
+          const newFp = typeof att.getFilePathAsync === "function" ? await att.getFilePathAsync() : "";
+          const newStat = newFp ? await statFileSafe(newFp) : null;
+          if (newFp && newStat) memoImagesSet(newFp, { size: newStat.size, mtime: newStat.mtime, manifestHash, itemKey });
+        } catch (e) {}
+        if (onChanged) {
+          try { onChanged(att); } catch (e) {}
+        }
+      }
+      return att;
+    } catch (e) {
+      return null;
+    } finally {
+      await global.IOUtils.remove(tmpManifest, { ignoreAbsent: true }).catch(() => {});
+      await global.IOUtils.remove(tmpZip, { ignoreAbsent: true }).catch(() => {});
+    }
+  }
+
+  async function restoreImagesFromAttachment(parentItem, itemKey, doc, cache, opts = {}) {
+    if (!parentItem || !itemKey || !doc || !cache || !global.IOUtils || !global.PathUtils) {
+      return { restored: 0, missing: 0, restoredFiles: [] };
+    }
+    const getRefs = cache.collectDocImageRefs || global.CLICompanionCache?.collectDocImageRefs;
+    const getLocalPath = cache.getLocalImagePath || global.CLICompanionCache?.getLocalImagePath;
+    if (typeof getRefs !== "function" || typeof getLocalPath !== "function") {
+      return { restored: 0, missing: 0, restoredFiles: [] };
+    }
+    const refs = getRefs(doc) || [];
+    if (!refs.length) return { restored: 0, missing: 0, restoredFiles: [] };
+
+    const missingRefs = [];
+    for (const ref of refs) {
+      const target = getLocalPath(itemKey, ref);
+      if (!target) continue;
+      if (!(await global.IOUtils.exists(target))) {
+        missingRefs.push({ ref, target });
+      }
+    }
+    if (!missingRefs.length) {
+      return { restored: 0, missing: 0, restoredFiles: [], skipped: true };
+    }
+
+    const att = findExistingImagesAttachment(parentItem);
+    if (!att) {
+      return { restored: 0, missing: missingRefs.length, restoredFiles: [] };
+    }
+    let fp = typeof att.getFilePathAsync === "function" ? await att.getFilePathAsync() : "";
+    if (!fp || !(await global.IOUtils.exists(fp))) {
+      if (opts.localOnly) {
+        return { restored: 0, missing: missingRefs.length, restoredFiles: [], pendingDownload: true };
+      }
+      try {
+        if (global.Zotero.Sync?.Runner && typeof global.Zotero.Sync.Runner.downloadFile === "function") {
+          await global.Zotero.Sync.Runner.downloadFile(att);
+          fp = typeof att.getFilePathAsync === "function" ? await att.getFilePathAsync() : "";
+        } else if (global.Zotero.Sync?.Storage?.Local && typeof global.Zotero.Sync.Storage.Local.downloadFile === "function") {
+          await global.Zotero.Sync.Storage.Local.downloadFile(att);
+          fp = typeof att.getFilePathAsync === "function" ? await att.getFilePathAsync() : "";
+        }
+      } catch (e) {}
+    }
+    if (!fp || !(await global.IOUtils.exists(fp))) {
+      return { restored: 0, missing: missingRefs.length, restoredFiles: [] };
+    }
+
+    const restoredFiles = [];
+    const wanted = new Map(missingRefs.map((m) => [m.ref.relPath, m.target]));
+    if (typeof opts.extractZip === "function") {
+      const extracted = await opts.extractZip(fp, wanted);
+      for (const rel of extracted || []) restoredFiles.push(rel);
+      return { restored: restoredFiles.length, missing: Math.max(0, missingRefs.length - restoredFiles.length), restoredFiles };
+    }
+
+    const reader = getZipReader();
+    if (!reader) return { restored: 0, missing: missingRefs.length, restoredFiles: [] };
+    try {
+      reader.open(global.Zotero.File.pathToFile(fp));
+      const tmpRoot =
+        typeof cache.getRootDir === "function"
+          ? global.PathUtils.join(cache.getRootDir(), "_exports")
+          : global.PathUtils.join(global.Zotero.Profile.dir, "agent-zotero-cache", "_exports");
+      const entries = reader.findEntries("*");
+      let manifestHash = "";
+      while (entries.hasMore()) {
+        const entryName = entries.getNext();
+        if (entryName === "_manifest.json") {
+          const tmpM = global.PathUtils.join(tmpRoot, `_imgr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.json`);
+          try {
+            await global.IOUtils.makeDirectory(tmpRoot, { ignoreExisting: true, createAncestors: true });
+            reader.extract(entryName, global.Zotero.File.pathToFile(tmpM));
+            const m = JSON.parse(await global.IOUtils.readUTF8(tmpM));
+            if (m && Array.isArray(m.files)) manifestHash = fastHashString(JSON.stringify(m.files));
+          } catch (e) {}
+          await global.IOUtils.remove(tmpM, { ignoreAbsent: true }).catch(() => {});
+          continue;
+        }
+        const safe = isSafeZipImageEntry(entryName);
+        if (!safe || !wanted.has(safe.relPath)) continue;
+        const target = wanted.get(safe.relPath);
+        const dir =
+          _Platform && typeof _Platform.parentDirPath === "function"
+            ? _Platform.parentDirPath(target)
+            : global.PathUtils.parent(target);
+        if (dir) await global.IOUtils.makeDirectory(dir, { ignoreExisting: true, createAncestors: true });
+        try {
+          reader.extract(entryName, global.Zotero.File.pathToFile(target));
+          restoredFiles.push(safe.relPath);
+        } catch (e) {}
+      }
+      if (manifestHash) {
+        const st = await statFileSafe(fp);
+        if (st) memoImagesSet(fp, { size: st.size, mtime: st.mtime, manifestHash, itemKey });
+      }
+    } catch (e) {
+      return { restored: restoredFiles.length, missing: Math.max(0, missingRefs.length - restoredFiles.length), restoredFiles };
+    } finally {
+      try { reader.close(); } catch (e) {}
+    }
+    return {
+      restored: restoredFiles.length,
+      missing: Math.max(0, missingRefs.length - restoredFiles.length),
+      restoredFiles,
+    };
+  }
+
   const exported = {
     FULLTEXT_NOTE_TAG,
     CACHE_JSON_FILENAME,
     CACHE_JSON_TAG,
     CACHE_ATTACHMENT_DISPLAY_TITLE,
+    CACHE_IMAGES_ZIP_FILENAME,
+    CACHE_IMAGES_ZIP_TAG,
+    CACHE_IMAGES_DISPLAY_TITLE,
     CACHE_SCHEMA_VERSION,
     isCacheJSONAttachment,
+    isCacheImagesAttachment,
     safeFilename,
     buildBilingualMarkdown,
     buildBilingualHTML,
@@ -1282,6 +1676,8 @@
     restoreCacheFromFulltextNote,
     findExistingCacheAttachment,
     hasCacheJSONAttachment,
+    findExistingImagesAttachment,
+    hasCacheImagesAttachment,
     docQualityRank,
     compareCacheDocs,
     mergeTranslationMaps,
@@ -1289,6 +1685,8 @@
     buildCacheBundle,
     upsertCacheJSONAttachment,
     restoreCacheFromAttachment,
+    upsertCacheImagesAttachment,
+    restoreImagesFromAttachment,
     exportBilingualHTML,
     exportBilingualMarkdown,
     upsertBilingualMarkdown,

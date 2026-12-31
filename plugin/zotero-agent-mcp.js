@@ -1201,6 +1201,8 @@ var AgentMCP = new function () {
   const AZ_FULLTEXT_NOTE_RE = /^<h2>\[Agent-Zotero\]\s*(?:全文对照|原文精校)/i;
   const AZ_FULLTEXT_TITLE_RE = /^\[Agent-Zotero\]\s*(?:全文对照|原文精校)/i;
   const AZ_BILINGUAL_MD_RE = /双语对照\.md$/i;
+  const AZ_IMAGES_ZIP_TAG = "Agent-Zotero-Images";
+  const AZ_IMAGES_ZIP_FILENAME = "agent-zotero-images.zip";
 
   function sanitizeCacheKey(key) {
     return String(key || "unknown").replace(/[^a-zA-Z0-9_-]/g, "_");
@@ -2086,6 +2088,12 @@ var AgentMCP = new function () {
           (tags.includes("Agent-Zotero") || (title && AZ_BILINGUAL_MD_RE.test(title)))
         ) {
           entry.role = "agent-zotero-bilingual";
+        } else if (
+          tags.includes(AZ_IMAGES_ZIP_TAG) ||
+          entry.filename === AZ_IMAGES_ZIP_FILENAME ||
+          title === AZ_IMAGES_ZIP_FILENAME
+        ) {
+          entry.role = "agent-zotero-images";
         }
         out.attachments.push(entry);
       }

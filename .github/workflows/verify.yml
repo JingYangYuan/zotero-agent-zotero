@@ -38,7 +38,7 @@ jobs:
       - name: Build unified XPI and verify embedded sources are up to date
         run: |
           bash tools/build.sh
-          git diff --exit-code plugin/bridge-source.js plugin/skill-source.js plugin/clients-source.js plugin/agent-zotero/core/python-extractor-source.js plugin/agent-zotero/core/highlight-rects-source.js plugin/agent-zotero/core/popup-css-source.js
+          git diff --exit-code plugin/bridge-source.js plugin/skill-source.js plugin/clients-source.js plugin/agent-zotero/core/python-extractor-source.js plugin/agent-zotero/core/highlight-rects-source.js plugin/agent-zotero/core/crop-pdf-source.js plugin/agent-zotero/core/popup-css-source.js
 
       - name: Run Agent-Zotero smoke & corpus regression tests
         run: |

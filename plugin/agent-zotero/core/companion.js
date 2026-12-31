@@ -69,6 +69,7 @@
     sessionsMemory: new Map(), // itemKey -> { activeId, sessions: [{ id, title, messages, createdAt, updatedAt }] }
     docMemory: new Map(), // itemKey -> doc
     citeIndexMemory: new Map(), // itemKey -> citeIndex
+    imageBustTokens: new Map(), // itemKey -> cache-bust token after image restore
     itemTitleCache: new Map(), // ITEMKEY -> title
     parseJobs: new Map(), // itemKey -> Promise<doc>
     cleanJobs: new Map(), // itemKey -> Promise<doc>
@@ -970,6 +971,150 @@
     } catch (e) {}
   }
 
+  async function syncImagesAttachmentIfEnabled(parent, itemKey, doc, opts = {}) {
+    if (!parent || !itemKey || !doc || !Array.isArray(doc.blocks) || !doc.blocks.length) return null;
+    if (Prefs.get("syncImages") !== true) return null;
+    if (!Exporter || typeof Exporter.upsertCacheImagesAttachment !== "function") return null;
+    try {
+      return await Exporter.upsertCacheImagesAttachment(parent, itemKey, doc, Cache, {
+        onChanged: () => {
+          if (!opts || opts.autoSync !== false) {
+            scheduleBackgroundCloudSync(parent.libraryID);
+          }
+        },
+      });
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function presentDocForReader(doc, itemKey) {
+    if (!doc || typeof doc !== "object" || !itemKey) return doc;
+    if (Cache && typeof Cache.resolveDocImagesForDisplay === "function") {
+      return Cache.resolveDocImagesForDisplay(doc, itemKey, {
+        bustToken: state.imageBustTokens.get(itemKey) || "",
+      });
+    }
+    return doc;
+  }
+
+  async function cropPdfImagesForDoc(attachment, itemKey, doc, prefs, missingRefs) {
+    if (!attachment || typeof attachment.getFilePathAsync !== "function" || !Array.isArray(missingRefs) || !missingRefs.length) {
+      return { ok: [], failed: [] };
+    }
+    const bboxItems = missingRefs.filter((m) => m && m.ref && Array.isArray(m.ref.bbox) && m.ref.bbox.length === 4);
+    if (!bboxItems.length) return { ok: [], failed: [] };
+    try {
+      const pdfPath = await attachment.getFilePathAsync();
+      if (!pdfPath || (global.IOUtils?.exists && !(await global.IOUtils.exists(pdfPath)))) {
+        return { ok: [], failed: [] };
+      }
+      const py = await Runner.resolveExecutable((prefs && prefs.pythonPath) || "python3");
+      if (!py) return { ok: [], failed: [] };
+      const binDir = global.PathUtils.join(Cache.getRootDir(), "_bin");
+      const scriptPath = global.PathUtils.join(binDir, "crop_pdf_regions.py");
+      if (global.CROP_PDF_SRC && global.IOUtils) {
+        try {
+          await global.IOUtils.makeDirectory(binDir, { ignoreExisting: true, createAncestors: true });
+          if (global.ZoteroAgentPlatform && typeof global.ZoteroAgentPlatform.writeIfChanged === "function") {
+            await global.ZoteroAgentPlatform.writeIfChanged(scriptPath, global.CROP_PDF_SRC);
+          } else {
+            await global.IOUtils.writeUTF8(scriptPath, global.CROP_PDF_SRC);
+          }
+        } catch (e) {}
+      }
+      if (!global.IOUtils || !(await global.IOUtils.exists(scriptPath))) {
+        return { ok: [], failed: [] };
+      }
+      const payload = JSON.stringify({
+        pdfPath,
+        dpi: 200,
+        items: bboxItems.map((m) => ({
+          relPath: m.ref.relPath,
+          page: m.ref.page || 1,
+          bbox: m.ref.bbox,
+          bboxScale: m.ref.bboxScale || 1000,
+          outPath: m.target,
+        })),
+      });
+      const res = await Runner.runRawProcess({
+        command: py,
+        args: [scriptPath],
+        stdinText: payload,
+        timeoutMs: 15000,
+      });
+      if (res.exitCode !== 0) return { ok: [], failed: [] };
+      const raw = String(res.stdout || "").trim();
+      if (!raw) return { ok: [], failed: [] };
+      const parsed = JSON.parse(raw);
+      return {
+        ok: Array.isArray(parsed.ok) ? parsed.ok : [],
+        failed: Array.isArray(parsed.failed) ? parsed.failed : [],
+      };
+    } catch (e) {
+      return { ok: [], failed: [] };
+    }
+  }
+
+  async function ensureDocImagesLocal(parent, attachment, itemKey, doc, prefs, { localOnly = false } = {}) {
+    if (!parent || !itemKey || !doc || !Cache || typeof Cache.collectDocImageRefs !== "function" || !global.IOUtils) {
+      return { restored: 0, missing: 0, source: "none" };
+    }
+    const findMissing = async () => {
+      const refs = Cache.collectDocImageRefs(doc) || [];
+      const miss = [];
+      for (const ref of refs) {
+        const target = Cache.getLocalImagePath(itemKey, ref);
+        if (!target) continue;
+        try {
+          if (!(await global.IOUtils.exists(target))) miss.push({ ref, target });
+        } catch (e) {
+          miss.push({ ref, target });
+        }
+      }
+      return miss;
+    };
+    let missingRefs = await findMissing();
+    if (!missingRefs.length) return { restored: 0, missing: 0, source: "local" };
+
+    let restoredZip = 0;
+    let pendingDownload = false;
+    if (Exporter && typeof Exporter.hasCacheImagesAttachment === "function" && Exporter.hasCacheImagesAttachment(parent)) {
+      const zRes = await Exporter.restoreImagesFromAttachment(parent, itemKey, doc, Cache, { localOnly }).catch(() => null);
+      if (zRes) {
+        restoredZip = Number(zRes.restored || 0);
+        pendingDownload = Boolean(zRes.pendingDownload);
+      }
+    }
+
+    missingRefs = await findMissing();
+    let restoredBbox = 0;
+    if (missingRefs.length && !localOnly && attachment) {
+      const cRes = await cropPdfImagesForDoc(attachment, itemKey, doc, prefs, missingRefs);
+      restoredBbox = cRes.ok.length;
+      if (restoredBbox > 0) missingRefs = await findMissing();
+    }
+
+    const totalRestored = restoredZip + restoredBbox;
+    if (totalRestored > 0) {
+      state.imageBustTokens.set(itemKey, String(Date.now()));
+    }
+    const source =
+      restoredZip > 0 && restoredBbox > 0
+        ? "both"
+        : restoredZip > 0
+        ? "zip"
+        : restoredBbox > 0
+        ? "bbox"
+        : "none";
+    return {
+      restored: totalRestored,
+      missing: missingRefs.length,
+      pendingDownload,
+      source,
+    };
+  }
+
   async function syncFulltextNoteIfEnabled(parent, itemKey, doc, translations = null, glossary = null, opts = {}) {
     if (!parent || !itemKey || !doc || !Array.isArray(doc.blocks) || !doc.blocks.length) return null;
     if (Prefs.get("autoSaveTranslationToItem") === false) return null;
@@ -1070,6 +1215,15 @@
           // Lazily upgrade pre-xplat4 local caches into lossless WebDAV-synced JSON attachments
           syncFulltextNoteIfEnabled(parent, itemKey, local).catch(() => {});
         }
+        if (
+          allowPushBack &&
+          Prefs.get("syncImages") === true &&
+          Exporter &&
+          typeof Exporter.hasCacheImagesAttachment === "function" &&
+          !Exporter.hasCacheImagesAttachment(parent)
+        ) {
+          syncImagesAttachmentIfEnabled(parent, itemKey, local).catch(() => {});
+        }
         return { doc: local, source: "local", restoredFiles: [] };
       }
 
@@ -1134,8 +1288,12 @@
 
   function cacheDocAndIndex(itemKey, doc) {
     if (!itemKey || !doc || !Array.isArray(doc.blocks)) return null;
-    state.docMemory.set(itemKey, doc);
-    const idx = MD.buildCiteIndex(doc);
+    const normalized =
+      Cache && typeof Cache.normalizeDocImagesToRelative === "function"
+        ? Cache.normalizeDocImagesToRelative(doc)
+        : doc;
+    state.docMemory.set(itemKey, normalized);
+    const idx = MD.buildCiteIndex(normalized);
     state.citeIndexMemory.set(itemKey, idx);
     return idx;
   }
@@ -1150,9 +1308,10 @@
 
   function emitToTab(itemKey, type, payload) {
     try {
+      const outPayload = type === "doc-ready" ? presentDocForReader(payload, itemKey) : payload;
       const fn = state.tabListeners.get(itemKey);
       if (typeof fn === "function") {
-        fn(type, payload);
+        fn(type, outPayload);
         return;
       }
       const entry = state.openTabs.get(itemKey);
@@ -1160,7 +1319,7 @@
         ? entry.iframe.contentWindow.wrappedJSObject || entry.iframe.contentWindow
         : null;
       if (cw && typeof cw.onCLICompanionEvent === "function") {
-        cw.onCLICompanionEvent(type, payload);
+        cw.onCLICompanionEvent(type, outPayload);
       }
     } catch (e) {}
   }
@@ -1252,6 +1411,7 @@
           emitToTab(itemKey, "doc-ready", finalDoc);
           broadcastAnnotationsForItem(parent, attachment).catch(() => {});
           syncFulltextNoteIfEnabled(parent, itemKey, finalDoc, null, null, { forceDoc: Boolean(force) }).catch(() => {});
+          syncImagesAttachmentIfEnabled(parent, itemKey, finalDoc).catch(() => {});
           if (state.activeAgentItem && state.activeAgentItem.key === itemKey) {
             const patch = { citeIndex };
             if (!isAnySessionRunning(itemKey)) {
@@ -2164,7 +2324,7 @@
         const attIDs = item.getAttachments ? item.getAttachments() : [];
         for (const id of attIDs) {
           const att = global.Zotero.Items.get(id);
-          if (!att || !att.isAttachment()) continue;
+          if (!att || !att.isAttachment() || isAgentZoteroInternalAttachment(att)) continue;
           const ct = att.attachmentContentType || "";
           if (ct === "application/pdf" || /\.pdf$/i.test(att.attachmentFilename || "")) {
             best = att;
@@ -6333,6 +6493,26 @@
     }
   }
 
+  function isAgentZoteroImagesAttachment(item) {
+    try {
+      if (Exporter && typeof Exporter.isCacheImagesAttachment === "function") {
+        return Exporter.isCacheImagesAttachment(item);
+      }
+      if (!item || item.deleted || typeof item.isAttachment !== "function" || !item.isAttachment()) return false;
+      if (typeof item.hasTag === "function" && item.hasTag("Agent-Zotero-Images")) return true;
+      const fname = String(item.attachmentFilename || "");
+      if (fname === "agent-zotero-images.zip") return true;
+      const title = typeof item.getField === "function" ? String(item.getField("title") || "") : "";
+      return title === "agent-zotero-images.zip";
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function isAgentZoteroInternalAttachment(item) {
+    return isAgentZoteroCacheAttachment(item) || isAgentZoteroImagesAttachment(item);
+  }
+
   function installCacheAttachmentUIHooks() {
     try {
       const ItemProto = global.Zotero && global.Zotero.Item && global.Zotero.Item.prototype;
@@ -6343,13 +6523,13 @@
         state.itemProtoOrig = { origIconName, origImageSrc, origDisplayTitle };
         if (typeof origIconName === "function") {
           ItemProto.getItemTypeIconName = function (...args) {
-            if (isAgentZoteroCacheAttachment(this)) return "agentZoteroReader";
+            if (isAgentZoteroInternalAttachment(this)) return "agentZoteroReader";
             return origIconName.apply(this, args);
           };
         }
         if (typeof origImageSrc === "function") {
           ItemProto.getImageSrc = function (...args) {
-            if (isAgentZoteroCacheAttachment(this)) return getURI("icons", "icon-16.svg");
+            if (isAgentZoteroInternalAttachment(this)) return getURI("icons", "icon-16.svg");
             return origImageSrc.apply(this, args);
           };
         }
@@ -6357,6 +6537,9 @@
           ItemProto.getDisplayTitle = function (...args) {
             if (isAgentZoteroCacheAttachment(this)) {
               return (Exporter && Exporter.CACHE_ATTACHMENT_DISPLAY_TITLE) || "全文阅读";
+            }
+            if (isAgentZoteroImagesAttachment(this)) {
+              return (Exporter && Exporter.CACHE_IMAGES_DISPLAY_TITLE) || "全文图片";
             }
             return origDisplayTitle.apply(this, args);
           };
@@ -6378,6 +6561,9 @@
       Cls.prototype.getDisplayTitle = function (...args) {
         if (isAgentZoteroCacheAttachment(this && this.ref)) {
           return (Exporter && Exporter.CACHE_ATTACHMENT_DISPLAY_TITLE) || "全文阅读";
+        }
+        if (isAgentZoteroImagesAttachment(this && this.ref)) {
+          return (Exporter && Exporter.CACHE_IMAGES_DISPLAY_TITLE) || "全文图片";
         }
         return orig.apply(this, args);
       };
@@ -6457,10 +6643,10 @@
                     ? await global.Zotero.Items.getAsync(rawID)
                     : global.Zotero.Items.get(rawID)
                   : null;
-              if (isAgentZoteroCacheAttachment(att)) {
+              if (isAgentZoteroInternalAttachment(att)) {
                 handledCache = true;
                 const parentTarget = att.parentItem || att;
-                await openMarkdownReader(parentTarget, { ownerWin: win, cacheAttachment: att });
+                await openMarkdownReader(parentTarget, { ownerWin: win, cacheAttachment: isAgentZoteroCacheAttachment(att) ? att : null });
               } else {
                 remainingIDs.push(rawID);
               }
@@ -6628,13 +6814,14 @@
 
     const emit = (type, payload) => {
       try {
+        const outPayload = type === "doc-ready" ? presentDocForReader(payload, itemKey) : payload;
         if (typeof eventListener === "function") {
-          eventListener(type, payload);
+          eventListener(type, outPayload);
           return;
         }
         const cw = iframe && iframe.contentWindow ? (iframe.contentWindow.wrappedJSObject || iframe.contentWindow) : null;
         if (cw && typeof cw.onCLICompanionEvent === "function") {
-          cw.onCLICompanionEvent(type, payload);
+          cw.onCLICompanionEvent(type, outPayload);
         }
       } catch (e) {}
     };
@@ -6659,6 +6846,18 @@
         if (cachedDoc && Array.isArray(cachedDoc.blocks)) {
           cachedDoc = await maybeRepairCachedDoc(parent, itemKey, cachedDoc);
           cacheDocAndIndex(itemKey, cachedDoc);
+          cachedDoc = state.docMemory.get(itemKey) || cachedDoc;
+          const localImgRes = await ensureDocImagesLocal(parent, attachment, itemKey, cachedDoc, prefs, { localOnly: true }).catch(() => null);
+          if (localImgRes && localImgRes.missing > 0) {
+            const docSnap = cachedDoc;
+            ensureDocImagesLocal(parent, attachment, itemKey, docSnap, prefs, { localOnly: false })
+              .then((bgRes) => {
+                if (bgRes && bgRes.restored > 0) {
+                  emit("doc-ready", state.docMemory.get(itemKey) || docSnap);
+                }
+              })
+              .catch(() => {});
+          }
         }
         const { trFile, glFile } = getLangCacheFiles(prefs.targetLang);
         cachedTranslations = shouldSkipTranslationForDoc(cachedDoc, prefs.targetLang)
@@ -6733,7 +6932,7 @@
           logoURI: getURI("icons", "prefs-64.png"),
           zoteroDarkTheme: getZoteroDarkThemePref(),
           meta: getItemMetaSummary(parent),
-          doc: cachedDoc,
+          doc: presentDocForReader(cachedDoc, itemKey),
           translations: cachedTranslations,
           glossary: cachedGlossary,
           annotations: await loadMappedAnnotations(parent, attachment, cachedDoc),
@@ -7643,13 +7842,25 @@
                 const curPrefs = Prefs.getAll();
                 for (const [key, entry] of state.openTabs.entries()) {
                   if (!entry || !entry.parent) continue;
-                  const { parent: p } = resolveRegularAndAttachment(entry.parent);
+                  const { parent: p, attachment: a } = resolveRegularAndAttachment(entry.parent);
                   if (!p) continue;
                   ensureCacheRestoredFromCloud(p, key, curPrefs, { allowPushBack: false })
-                    .then((res) => {
-                      if (!res || !Array.isArray(res.restoredFiles) || !res.restoredFiles.length) return;
-                      if (typeof entry.reloadFromCloud === "function") {
-                        return entry.reloadFromCloud(res);
+                    .then(async (res) => {
+                      const docForImg =
+                        (res && res.doc) ||
+                        state.docMemory.get(key) ||
+                        (await Cache.readJSON(key, "doc.json", null));
+                      let imgRestored = false;
+                      if (docForImg) {
+                        const ir = await ensureDocImagesLocal(p, a, key, docForImg, curPrefs, { localOnly: false }).catch(() => null);
+                        imgRestored = Boolean(ir && ir.restored > 0);
+                      }
+                      if (res && Array.isArray(res.restoredFiles) && res.restoredFiles.length) {
+                        if (typeof entry.reloadFromCloud === "function") {
+                          return entry.reloadFromCloud(res);
+                        }
+                      } else if (imgRestored && docForImg) {
+                        emitToTab(key, "doc-ready", docForImg);
                       }
                     })
                     .catch(() => {});

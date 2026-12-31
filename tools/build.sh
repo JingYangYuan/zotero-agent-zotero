@@ -5,6 +5,7 @@
 # - wraps plugin/clients.json -> plugin/clients-source.js
 # - wraps helper/extract_pdf.py -> plugin/agent-zotero/core/python-extractor-source.js
 # - wraps helper/find_highlight_rects.py -> plugin/agent-zotero/core/highlight-rects-source.js
+# - wraps helper/crop_pdf_regions.py -> plugin/agent-zotero/core/crop-pdf-source.js
 # - wraps plugin/agent-zotero/content/pdf-selection-popup.css -> plugin/agent-zotero/core/popup-css-source.js
 # - validates Python syntax, XHTML XML for both preference panes, and all JS/MJS syntax
 # - packages plugin/ into build/zotero-agent-zotero.xpi and prints MCP context-size diagnostics
@@ -44,6 +45,7 @@ embedVar(`${root}/plugin/clients.json`, `${root}/plugin/clients-source.js`, 'CLI
 
 const pySrc = embedGlobal(`${root}/helper/extract_pdf.py`, `${root}/plugin/agent-zotero/core/python-extractor-source.js`, 'PYTHON_EXTRACTOR_SRC', 'helper/extract_pdf.py');
 const hlSrc = embedGlobal(`${root}/helper/find_highlight_rects.py`, `${root}/plugin/agent-zotero/core/highlight-rects-source.js`, 'HIGHLIGHT_RECTS_SRC', 'helper/find_highlight_rects.py');
+const cropSrc = embedGlobal(`${root}/helper/crop_pdf_regions.py`, `${root}/plugin/agent-zotero/core/crop-pdf-source.js`, 'CROP_PDF_SRC', 'helper/crop_pdf_regions.py');
 const popupCss = embedGlobal(`${root}/plugin/agent-zotero/content/pdf-selection-popup.css`, `${root}/plugin/agent-zotero/core/popup-css-source.js`, 'POPUP_CSS_SRC', 'plugin/agent-zotero/content/pdf-selection-popup.css');
 
 // Sanity checks
@@ -73,6 +75,7 @@ console.log(`skill-source.js:  ${Buffer.byteLength(skill)} bytes`);
 console.log(`clients-source.js: ${Buffer.byteLength(clientsRaw)} bytes (${clients.clients.length} clients)`);
 console.log(`python-extractor-source.js: ${Buffer.byteLength(pySrc)} bytes`);
 console.log(`highlight-rects-source.js: ${Buffer.byteLength(hlSrc)} bytes`);
+console.log(`crop-pdf-source.js: ${Buffer.byteLength(cropSrc)} bytes`);
 console.log(`popup-css-source.js: ${Buffer.byteLength(popupCss)} bytes`);
 EOF
 
@@ -89,6 +92,8 @@ if [ -n "$PY" ]; then
 import os, sys, py_compile, xml.etree.ElementTree as ET
 root = sys.argv[1]
 py_compile.compile(os.path.join(root, "helper", "extract_pdf.py"), doraise=True)
+py_compile.compile(os.path.join(root, "helper", "find_highlight_rects.py"), doraise=True)
+py_compile.compile(os.path.join(root, "helper", "crop_pdf_regions.py"), doraise=True)
 py_compile.compile(os.path.join(root, "helper", "find_highlight_rects.py"), doraise=True)
 ET.parse(os.path.join(root, "plugin", "prefs.xhtml"))
 ET.parse(os.path.join(root, "plugin", "agent-zotero", "prefs", "preferences.xhtml"))

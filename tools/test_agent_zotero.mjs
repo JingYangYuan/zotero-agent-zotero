@@ -70,6 +70,7 @@ function loadPluginSandbox() {
     "core/repair-rules.js",
     "core/mineru.js",
     "core/python-extractor-source.js",
+    "core/crop-pdf-source.js",
     "core/popup-css-source.js",
     "core/cli-runner.js",
     "core/pdf-parser.js",
@@ -1117,6 +1118,7 @@ with zipfile.ZipFile(${JSON.stringify(xpiPath)}) as z:
     "agent-zotero/core/repair-rules.js",
     "agent-zotero/core/mineru.js",
     "agent-zotero/core/python-extractor-source.js",
+    "agent-zotero/core/crop-pdf-source.js",
     "agent-zotero/core/popup-css-source.js",
     "agent-zotero/core/cli-runner.js",
     "agent-zotero/core/pdf-parser.js",
@@ -4557,6 +4559,263 @@ await test("xplat9: translate-error switch-agent banner, clickable 全文阅读 
   assert.ok(readerHtml.includes('id="btn-sel-copy"'), "selection pill must include Copy button");
   assert.ok(readerJs.includes("copyTextToClipboard") && readerJs.includes("fallbackCopyText"));
   assert.ok(readerJs.includes('const trBtn = $("btn-sel-translate");') && readerJs.includes("trBtn.hidden = isTr;"), "must hide 精翻 button when selecting translated text");
+});
+
+await test("Portable image sync: relative normalization, bbox preservation, opt-in images.zip & PyMuPDF crop", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const sb = loadPluginSandbox();
+  const C = sb.CLICompanionConstants;
+  const Cache = sb.CLICompanionCache;
+  const MinerU = sb.AgentZoteroMinerU;
+  const Exp = sb.CLICompanionExporter;
+
+  // 1. syncImages defaults to OFF (opt-in)
+  assert.equal(C.DEFAULT_PREFS.syncImages, false, "syncImages must default to false (opt-in)");
+  const prefsXhtml = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/prefs/preferences.xhtml"), "utf8");
+  const prefsJs = fs.readFileSync(path.join(rootDir, "plugin/agent-zotero/prefs/preferences.js"), "utf8");
+  const mcpJs = fs.readFileSync(path.join(rootDir, "plugin/zotero-agent-mcp.js"), "utf8");
+  assert.ok(prefsXhtml.includes('id="az-sync-images"'), "preferences.xhtml must expose az-sync-images checkbox");
+  assert.ok(prefsJs.includes('bindCheck("az-sync-images", "syncImages")'), "preferences.js must bind az-sync-images");
+  assert.ok(mcpJs.includes('entry.role = "agent-zotero-images"'), "childrenJSON must tag agent-zotero-images role");
+
+  // 2. extractLocalImageRef handles relative + legacy macOS/Windows file:// and rejects external/traversal URLs
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(Cache.extractLocalImageRef("images/page_0_image_0.jpg"))),
+    { subdir: "images", filename: "page_0_image_0.jpg", relPath: "images/page_0_image_0.jpg" },
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(Cache.extractLocalImageRef("file:///Users/alice/Profile/agent-zotero-cache/ABCD1234/mineru/images/my%20fig.png"))),
+    { subdir: "images", filename: "my fig.png", relPath: "images/my fig.png" },
+  );
+  assert.deepEqual(
+    JSON.parse(JSON.stringify(Cache.extractLocalImageRef("file:///C:/Users/bob/Profile/agent-zotero-cache/ABCD1234/figures/fig1.png"))),
+    { subdir: "figures", filename: "fig1.png", relPath: "figures/fig1.png" },
+  );
+  assert.equal(Cache.extractLocalImageRef("https://example.com/images/a.png"), null);
+  assert.equal(Cache.extractLocalImageRef("data:image/png;base64,AAAA"), null);
+  assert.equal(Cache.extractLocalImageRef("images/../secret.png"), null);
+
+  // 3. normalizeDocImagesToRelative & resolveDocImagesForDisplay
+  const legacyDoc = {
+    itemKey: "IMG12345",
+    engine: "mineru",
+    blocks: [
+      {
+        id: "b0001",
+        page: 2,
+        type: "figure",
+        text: "Fig 1",
+        md: "![Fig 1](file:///Users/alice/Profile/agent-zotero-cache/IMG12345/mineru/images/p1_fig.jpg)",
+        bbox: [100, 200, 900, 600],
+        bboxScale: 1000,
+        imageFile: "p1_fig.jpg",
+      },
+      {
+        id: "b0002",
+        page: 3,
+        type: "figure",
+        text: "Remote",
+        md: "![Remote](https://cdn.example.com/pic.png)",
+      },
+    ],
+  };
+  const normDoc = Cache.normalizeDocImagesToRelative(legacyDoc);
+  assert.equal(normDoc.blocks[0].md, "![Fig 1](images/p1_fig.jpg)");
+  assert.equal(normDoc.blocks[1].md, "![Remote](https://cdn.example.com/pic.png)");
+  assert.equal(Cache.normalizeDocImagesToRelative(normDoc), normDoc, "already-normalized doc must keep identity");
+
+  const displayDoc = Cache.resolveDocImagesForDisplay(normDoc, "IMG12345", { bustToken: "42" });
+  assert.ok(displayDoc.blocks[0].md.includes("file://") && displayDoc.blocks[0].md.includes("p1_fig.jpg?v=42"));
+  assert.equal(normDoc.blocks[0].md, "![Fig 1](images/p1_fig.jpg)", "display resolution must never mutate stored doc");
+
+  const refs = Cache.collectDocImageRefs(normDoc);
+  assert.equal(refs.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(refs[0].bbox)), [100, 200, 900, 600]);
+  assert.equal(refs[0].page, 2);
+
+  // 4. MinerU contentListToBlocks preserves bbox/imageFile & emits relative images/ path
+  const fromCl = MinerU.contentListToBlocks(
+    [{ type: "image", img_path: "images/page_0_image_0.jpg", image_caption: ["Figure 1"], bbox: [80, 120, 920, 560], page_idx: 0 }],
+    {},
+    "",
+    3,
+  );
+  const figBlk = fromCl.blocks.find((b) => b.type === "figure");
+  assert.ok(figBlk, "contentListToBlocks must emit figure block");
+  assert.equal(figBlk.md, "![Figure 1](images/page_0_image_0.jpg)");
+  assert.equal(figBlk.imageFile, "page_0_image_0.jpg");
+  assert.deepEqual(JSON.parse(JSON.stringify(figBlk.bbox)), [80, 120, 920, 560]);
+  assert.equal(figBlk.bboxScale, 1000);
+
+  // 5. exporter.js normalizes legacy file:// in agent-zotero-cache.json and handles images.zip upsert/restore idempotently
+  const binFiles = new Map();
+  const strFiles = new Map();
+  const zipStore = new Map(); // zipPath -> Map<relPath, Uint8Array>
+  const fakeAtts = new Map();
+  let nextId = 900;
+  let resetCalls = 0;
+
+  sb.IOUtils = {
+    exists: async (p) => binFiles.has(p) || strFiles.has(p),
+    readUTF8: async (p) => strFiles.get(p),
+    writeUTF8: async (p, t) => { strFiles.set(p, t); },
+    read: async (p) => binFiles.get(p),
+    write: async (p, buf) => { binFiles.set(p, buf instanceof Uint8Array ? buf : new Uint8Array(buf)); },
+    move: async (src, dst) => {
+      if (binFiles.has(src)) { binFiles.set(dst, binFiles.get(src)); binFiles.delete(src); }
+      if (zipStore.has(src)) { zipStore.set(dst, zipStore.get(src)); zipStore.delete(src); }
+      if (strFiles.has(src)) { strFiles.set(dst, strFiles.get(src)); strFiles.delete(src); }
+    },
+    remove: async (p) => { binFiles.delete(p); strFiles.delete(p); zipStore.delete(p); },
+    makeDirectory: async () => {},
+    stat: async (p) => ({ size: (binFiles.get(p)?.byteLength || strFiles.get(p)?.length || 1), lastModified: 100 }),
+    getChildren: async (dir) => {
+      const prefix = dir.replace(/[\\/]+$/, "") + path.sep;
+      return [...strFiles.keys()].filter((k) => k.startsWith(prefix));
+    },
+  };
+  sb.Zotero.Items = { get: (id) => fakeAtts.get(id) || null };
+  sb.Zotero.Sync = { Storage: { Local: { resetFileSyncState: async () => { resetCalls++; } } } };
+  sb.Zotero.Attachments = {
+    importFromFile: async ({ file, parentItemID, title, contentType }) => {
+      const id = nextId++;
+      const storedPath = path.join(os.tmpdir(), "az-img-store", String(id), title);
+      if (strFiles.has(file)) strFiles.set(storedPath, strFiles.get(file));
+      if (binFiles.has(file)) binFiles.set(storedPath, binFiles.get(file));
+      if (zipStore.has(file)) zipStore.set(storedPath, zipStore.get(file));
+      const tags = new Set();
+      let curTitle = title;
+      const att = {
+        id,
+        parentItemID,
+        deleted: false,
+        attachmentFilename: title,
+        attachmentContentType: contentType,
+        isAttachment: () => true,
+        getField: (f) => (f === "title" ? curTitle : ""),
+        setField: (f, v) => { if (f === "title") curTitle = v; },
+        addTag: (t) => tags.add(t),
+        hasTag: (t) => tags.has(t),
+        getFilePathAsync: async () => storedPath,
+        saveTx: async () => {},
+      };
+      fakeAtts.set(id, att);
+      return att;
+    },
+  };
+  const parent = {
+    id: 77,
+    key: "IMG12345",
+    getAttachments: () => [...fakeAtts.values()].filter((a) => a.parentItemID === 77).map((a) => a.id),
+  };
+  const makeLocalCache = (root) => {
+    const jsonMap = new Map();
+    return {
+      getRootDir: () => root,
+      getItemDir: (k) => path.join(root, k),
+      getMineruImagesDir: (k) => path.join(root, k, "mineru", "images"),
+      getFiguresDir: (k) => path.join(root, k, "figures"),
+      collectDocImageRefs: Cache.collectDocImageRefs,
+      getLocalImagePath: (k, refOrRel) => {
+        const ref = typeof refOrRel === "string" ? Cache.extractLocalImageRef(refOrRel) : refOrRel;
+        if (!ref) return "";
+        return ref.subdir === "figures"
+          ? path.join(root, k, "figures", ref.filename)
+          : path.join(root, k, "mineru", "images", ref.filename);
+      },
+      normalizeDocImagesToRelative: Cache.normalizeDocImagesToRelative,
+      readJSON: async (k, f, fb = null) => (jsonMap.has(`${k}/${f}`) ? JSON.parse(jsonMap.get(`${k}/${f}`)) : fb),
+      writeJSON: async (k, f, d) => { jsonMap.set(`${k}/${f}`, JSON.stringify(d)); },
+    };
+  };
+
+  const cacheA = makeLocalCache(path.join(os.tmpdir(), "az-img-a"));
+  const imgBytesA = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]);
+  binFiles.set(cacheA.getLocalImagePath("IMG12345", "images/p1_fig.jpg"), imgBytesA);
+
+  // Cache JSON strips legacy file:// URI on upload
+  const jsonAtt = await Exp.upsertCacheJSONAttachment(parent, "IMG12345", legacyDoc, cacheA);
+  const storedBundle = JSON.parse(strFiles.get(await jsonAtt.getFilePathAsync()));
+  assert.equal(storedBundle.doc.blocks[0].md, "![Fig 1](images/p1_fig.jpg)", "cache JSON must normalize legacy file:// to relative images/");
+
+  const writeZipMock = async (zipPath, files, manifestText) => {
+    const entries = new Map();
+    entries.set("_manifest.json", new TextEncoder().encode(manifestText));
+    for (const f of files) entries.set(f.relPath, binFiles.get(f.localPath));
+    zipStore.set(zipPath, entries);
+    binFiles.set(zipPath, new Uint8Array([0x50, 0x4b, 0x03, 0x04, files.length]));
+  };
+  const readManifestMock = async (zipPath) => {
+    const m = zipStore.get(zipPath)?.get("_manifest.json");
+    return m ? JSON.parse(new TextDecoder().decode(m)) : null;
+  };
+  const imgAtt = await Exp.upsertCacheImagesAttachment(parent, "IMG12345", normDoc, cacheA, {
+    writeZip: writeZipMock,
+    readManifest: readManifestMock,
+  });
+  assert.ok(imgAtt, "must create agent-zotero-images.zip attachment");
+  assert.equal(Exp.hasCacheImagesAttachment(parent), true);
+  assert.equal(imgAtt.hasTag("Agent-Zotero-Images"), true);
+  assert.equal(imgAtt.getField("title"), "全文图片");
+  const resetsAfterCreate = resetCalls;
+
+  // Idempotent re-call must not re-upload
+  await Exp.upsertCacheImagesAttachment(parent, "IMG12345", normDoc, cacheA, {
+    writeZip: writeZipMock,
+    readManifest: readManifestMock,
+  });
+  assert.equal(resetCalls, resetsAfterCreate, "unchanged images manifest must not trigger WebDAV re-upload");
+
+  // Machine B restores missing images from zip
+  const cacheB = makeLocalCache(path.join(os.tmpdir(), "az-img-b"));
+  const extractZipMock = async (zipPath, wanted) => {
+    const entries = zipStore.get(zipPath);
+    const out = [];
+    for (const [rel, target] of wanted.entries()) {
+      if (entries.has(rel)) {
+        binFiles.set(target, entries.get(rel));
+        out.push(rel);
+      }
+    }
+    return out;
+  };
+  const restored = await Exp.restoreImagesFromAttachment(parent, "IMG12345", normDoc, cacheB, { extractZip: extractZipMock });
+  assert.equal(restored.restored, 1);
+  assert.equal(restored.missing, 0);
+  assert.deepEqual(Array.from(binFiles.get(cacheB.getLocalImagePath("IMG12345", "images/p1_fig.jpg"))), Array.from(imgBytesA));
+
+  // Second restore is skipped because local file already exists
+  const restoredAgain = await Exp.restoreImagesFromAttachment(parent, "IMG12345", normDoc, cacheB, { extractZip: extractZipMock });
+  assert.equal(restoredAgain.skipped, true);
+
+  // 6. Real PyMuPDF crop_pdf_regions.py end-to-end check (when PyMuPDF is available)
+  let hasFitz = false;
+  try {
+    execFileSync("python3", ["-c", "import fitz"], { stdio: "ignore" });
+    hasFitz = true;
+  } catch (e) {}
+  if (hasFitz) {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "az-crop-test-"));
+    try {
+      const pdfPath = path.join(tmpDir, "sample.pdf");
+      const outJpg = path.join(tmpDir, "out", "fig.jpg");
+      execFileSync("python3", ["-c", `import fitz; d=fitz.open(); p=d.new_page(width=600,height=800); p.draw_rect(fitz.Rect(60,160,540,480),color=(1,0,0),fill=(0,0.4,0.8)); d.save(${JSON.stringify(pdfPath)}); d.close()`]);
+      const cropOut = execFileSync("python3", [path.join(rootDir, "helper/crop_pdf_regions.py")], {
+        input: JSON.stringify({
+          pdfPath,
+          dpi: 150,
+          items: [{ relPath: "images/fig.jpg", page: 1, bbox: [100, 200, 900, 600], bboxScale: 1000, outPath: outJpg }],
+        }),
+        encoding: "utf8",
+      });
+      const parsed = JSON.parse(cropOut);
+      assert.equal(parsed.ok.length, 1, "crop_pdf_regions.py must crop figure region");
+      const jpg = fs.readFileSync(outJpg);
+      assert.ok(jpg.length > 500 && jpg[0] === 0xff && jpg[1] === 0xd8, "cropped output must be a valid JPEG");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }
 });
 
 console.log(`\nALL ${passed} smoke tests passed!`);

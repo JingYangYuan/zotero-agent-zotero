@@ -236,6 +236,7 @@ await test("bootstrap single-instance shared scope, btoa forwarding, and highlig
   assert.match(boot, /btoa:/);
   assert.match(boot, /atob:/);
   assert.match(boot, /core\/highlight-rects-source\.js/);
+  assert.match(boot, /core\/crop-pdf-source\.js/);
   assert.equal((boot.match(/for \(const file of SHARED_FILES\)/g) || []).length, 1);
 });
 

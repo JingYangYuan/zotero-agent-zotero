@@ -41,6 +41,7 @@ const AZ_CORE_FILES = [
   "core/mineru.js",
   "core/python-extractor-source.js",
   "core/highlight-rects-source.js",
+  "core/crop-pdf-source.js",
   "core/popup-css-source.js",
   "core/cli-runner.js",
   "core/pdf-parser.js",

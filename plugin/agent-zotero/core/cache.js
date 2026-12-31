@@ -19,6 +19,235 @@
     return global.PathUtils.join(getItemDir(itemKey), "figures");
   }
 
+  function getMineruImagesDir(itemKey) {
+    return global.PathUtils.join(getItemDir(itemKey), "mineru", "images");
+  }
+
+  function safeDecodeURIComponent(s) {
+    try {
+      return decodeURIComponent(s);
+    } catch (e) {
+      return s;
+    }
+  }
+
+  function isSafeImageBasename(name) {
+    const s = String(name || "").trim();
+    if (!s || s === "." || s === "..") return false;
+    if (s.includes("/") || s.includes("\\") || s.includes("\0") || s.includes("..")) return false;
+    return true;
+  }
+
+  function extractLocalImageRef(rawUrl) {
+    const url = String(rawUrl || "").trim();
+    if (!url) return null;
+    if (/^(?:https?:|data:|chrome:|#)/i.test(url)) return null;
+    // Strip optional query string or hash fragment
+    const cleanUrl = url.split(/[?#]/)[0];
+    // Canonical relative forms: images/<name> or figures/<name>
+    const relMatch = cleanUrl.match(/^(images|figures)[\\/]+([^\\/]+)$/i);
+    if (relMatch) {
+      const subdir = relMatch[1].toLowerCase();
+      const filename = safeDecodeURIComponent(relMatch[2]);
+      if (!isSafeImageBasename(filename)) return null;
+      return { subdir, filename, relPath: `${subdir}/${filename}` };
+    }
+    // Legacy absolute file:// URI forms pointing into mineru/images/<name>, images/<name>, or figures/<name>
+    if (/^file:/i.test(cleanUrl)) {
+      const absMatch = cleanUrl.match(/[\\/](?:mineru[\\/]+)?(images|figures)[\\/]+([^\\/]+)$/i);
+      if (absMatch) {
+        const subdir = absMatch[1].toLowerCase();
+        const filename = safeDecodeURIComponent(absMatch[2]);
+        if (!isSafeImageBasename(filename)) return null;
+        return { subdir, filename, relPath: `${subdir}/${filename}` };
+      }
+    }
+    return null;
+  }
+
+  function formatRelImageUrl(ref) {
+    if (!ref || !ref.subdir || !ref.filename) return "";
+    return `${ref.subdir}/${encodeURIComponent(ref.filename).replace(/%2E/g, ".")}`;
+  }
+
+  function getLocalImagePath(itemKey, refOrRelPath) {
+    const ref = typeof refOrRelPath === "string" ? extractLocalImageRef(refOrRelPath) : refOrRelPath;
+    if (!ref || !ref.subdir || !ref.filename || !isSafeImageBasename(ref.filename)) return "";
+    const dir = ref.subdir === "figures" ? getFiguresDir(itemKey) : getMineruImagesDir(itemKey);
+    return global.PathUtils.join(dir, ref.filename);
+  }
+
+  function rewriteMarkdownImageUrls(text, replacer) {
+    const src = String(text || "");
+    if (!src || (!src.includes("![") && !/<img\b/i.test(src))) return src;
+    let out = src.replace(/(!\[[^\]]*\]\()([^)\s]+)(\s*(?:"[^"]*")?\s*\))/g, (full, pre, url, post) => {
+      const next = replacer(url);
+      return next && next !== url ? `${pre}${next}${post}` : full;
+    });
+    out = out.replace(/(<img\b[^>]*\bsrc=["'])([^"']+)(["'])/gi, (full, pre, url, post) => {
+      const next = replacer(url);
+      return next && next !== url ? `${pre}${next}${post}` : full;
+    });
+    return out;
+  }
+
+  function normalizeDocImagesToRelative(doc) {
+    if (!doc || typeof doc !== "object") return doc;
+    let anyChanged = false;
+    const normUrl = (url) => {
+      const ref = extractLocalImageRef(url);
+      if (!ref) return url;
+      // Preserve exact canonical relative form without forcing unnecessary encoding churn
+      const rawTail = String(url || "").split(/[?#]/)[0];
+      if (/^(?:images|figures)\/[^\\/]+$/.test(rawTail) && !/[?#]/.test(String(url || ""))) {
+        return rawTail;
+      }
+      return formatRelImageUrl(ref);
+    };
+    const nextBlocks = Array.isArray(doc.blocks)
+      ? doc.blocks.map((b) => {
+          if (!b || typeof b !== "object") return b;
+          let blockChanged = false;
+          let nextMd = b.md;
+          if (typeof b.md === "string") {
+            const rewritten = rewriteMarkdownImageUrls(b.md, normUrl);
+            if (rewritten !== b.md) {
+              nextMd = rewritten;
+              blockChanged = true;
+            }
+          }
+          let nextImagePath = b.imagePath;
+          if (typeof b.imagePath === "string" && b.imagePath) {
+            const ref = extractLocalImageRef(b.imagePath);
+            if (ref && b.imagePath !== ref.relPath) {
+              nextImagePath = ref.relPath;
+              blockChanged = true;
+            }
+          }
+          let nextImageFile = b.imageFile;
+          if (typeof b.imageFile === "string" && /[\\/]/.test(b.imageFile)) {
+            const base = b.imageFile.split(/[\\/]/).pop();
+            if (isSafeImageBasename(base)) {
+              nextImageFile = base;
+              blockChanged = true;
+            }
+          }
+          if (!blockChanged) return b;
+          anyChanged = true;
+          const copy = Object.assign({}, b);
+          if (nextMd !== b.md) copy.md = nextMd;
+          if (nextImagePath !== b.imagePath) copy.imagePath = nextImagePath;
+          if (nextImageFile !== b.imageFile) copy.imageFile = nextImageFile;
+          return copy;
+        })
+      : doc.blocks;
+
+    let nextMarkdown = doc.markdown;
+    if (typeof doc.markdown === "string" && doc.markdown) {
+      const rewrittenMd = rewriteMarkdownImageUrls(doc.markdown, normUrl);
+      if (rewrittenMd !== doc.markdown) {
+        nextMarkdown = rewrittenMd;
+        anyChanged = true;
+      }
+    }
+    if (!anyChanged) return doc;
+    const out = Object.assign({}, doc, { blocks: nextBlocks });
+    if (nextMarkdown !== doc.markdown) out.markdown = nextMarkdown;
+    return out;
+  }
+
+  function collectDocImageRefs(doc) {
+    const out = [];
+    const seen = new Set();
+    const addRef = (ref, meta = {}) => {
+      if (!ref || !ref.relPath || seen.has(ref.relPath)) return;
+      seen.add(ref.relPath);
+      const entry = {
+        subdir: ref.subdir,
+        filename: ref.filename,
+        relPath: ref.relPath,
+        page: Number(meta.page) || 1,
+        blockId: String(meta.blockId || ""),
+      };
+      if (
+        Array.isArray(meta.bbox) &&
+        meta.bbox.length === 4 &&
+        meta.bbox.every((n) => Number.isFinite(Number(n)))
+      ) {
+        entry.bbox = meta.bbox.map(Number);
+        entry.bboxScale = Number(meta.bboxScale) > 0 ? Number(meta.bboxScale) : 1000;
+      }
+      out.push(entry);
+    };
+
+    const blocks = doc && Array.isArray(doc.blocks) ? doc.blocks : [];
+    for (const b of blocks) {
+      if (!b || typeof b !== "object") continue;
+      if (typeof b.imageFile === "string" && isSafeImageBasename(b.imageFile)) {
+        addRef(
+          { subdir: "images", filename: b.imageFile, relPath: `images/${b.imageFile}` },
+          { page: b.page, blockId: b.id, bbox: b.bbox, bboxScale: b.bboxScale },
+        );
+      }
+      if (typeof b.imagePath === "string" && b.imagePath) {
+        addRef(extractLocalImageRef(b.imagePath), { page: b.page, blockId: b.id, bbox: b.bbox, bboxScale: b.bboxScale });
+      }
+      if (typeof b.md === "string" && (b.md.includes("![") || /<img\b/i.test(b.md))) {
+        rewriteMarkdownImageUrls(b.md, (url) => {
+          addRef(extractLocalImageRef(url), { page: b.page, blockId: b.id, bbox: b.bbox, bboxScale: b.bboxScale });
+          return url;
+        });
+      }
+    }
+    if (!out.length && doc && typeof doc.markdown === "string") {
+      rewriteMarkdownImageUrls(doc.markdown, (url) => {
+        addRef(extractLocalImageRef(url), { page: 1, blockId: "" });
+        return url;
+      });
+    }
+    return out;
+  }
+
+  function toSafeFileURI(filePath) {
+    if (_Platform && typeof _Platform.safeFileURI === "function") {
+      return _Platform.safeFileURI(filePath);
+    }
+    try {
+      if (global.Services?.io && global.Zotero?.File) {
+        return global.Services.io.newFileURI(global.Zotero.File.pathToFile(filePath)).spec;
+      }
+    } catch (e) {}
+    const norm = String(filePath || "").replace(/\\/g, "/");
+    if (/^[A-Za-z]:\//.test(norm)) {
+      return "file:///" + norm.split("/").map((seg, i) => (i === 0 ? seg : encodeURIComponent(seg))).join("/");
+    }
+    return "file://" + norm.split("/").map((seg) => encodeURIComponent(seg)).join("/");
+  }
+
+  function resolveDocImagesForDisplay(doc, itemKey, { bustToken = "" } = {}) {
+    if (!doc || typeof doc !== "object" || !itemKey) return doc;
+    const suffix = bustToken ? `?v=${encodeURIComponent(String(bustToken))}` : "";
+    const resolveUrl = (url) => {
+      const ref = extractLocalImageRef(url);
+      if (!ref) return url;
+      const localPath = getLocalImagePath(itemKey, ref);
+      if (!localPath) return url;
+      return toSafeFileURI(localPath) + suffix;
+    };
+    let anyChanged = false;
+    const nextBlocks = Array.isArray(doc.blocks)
+      ? doc.blocks.map((b) => {
+          if (!b || typeof b !== "object" || typeof b.md !== "string") return b;
+          const rewritten = rewriteMarkdownImageUrls(b.md, resolveUrl);
+          if (rewritten === b.md) return b;
+          anyChanged = true;
+          return Object.assign({}, b, { md: rewritten });
+        })
+      : doc.blocks;
+    if (!anyChanged) return doc;
+    return Object.assign({}, doc, { blocks: nextBlocks });
+  }
+
   async function ensureDir(path) {
     await global.IOUtils.makeDirectory(path, { ignoreExisting: true, createAncestors: true });
     return path;
@@ -309,6 +538,13 @@
     getRootDir,
     getItemDir,
     getFiguresDir,
+    getMineruImagesDir,
+    isSafeImageBasename,
+    extractLocalImageRef,
+    getLocalImagePath,
+    normalizeDocImagesToRelative,
+    collectDocImageRefs,
+    resolveDocImagesForDisplay,
     ensureDir,
     readJSON,
     writeJSON,

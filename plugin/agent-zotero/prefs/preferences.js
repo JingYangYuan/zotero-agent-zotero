@@ -32,7 +32,7 @@
       service: "服务", enableService: "启用服务", autosaveItem: "自动同步缓存附件 (JSON)",
       fulltextSection: "全文解析", mineruPlaceholder: "必填：用于 MinerU 云端解析",
       show: "显示", hide: "隐藏", test: "测试",
-      parserEngine: "解析引擎", extractImages: "提取图片", mineruOcr: "强制 OCR",
+      parserEngine: "解析引擎", extractImages: "提取图片", syncImages: "同步图片", mineruOcr: "强制 OCR",
       mineruModel: "MinerU 模型", mineruLang: "文档语言",
       autoClean: "自动净化与精校",
       agentSection: "Agent 伴读", detecting: "检测中…", detect: "检测", testConn: "连接测试",
@@ -67,7 +67,7 @@
       service: "服務", enableService: "啟用服務", autosaveItem: "自動同步快取附件 (JSON)",
       fulltextSection: "全文解析", mineruPlaceholder: "必填：用於 MinerU 雲端解析",
       show: "顯示", hide: "隱藏", test: "測試",
-      parserEngine: "解析引擎", extractImages: "擷取圖片", mineruOcr: "強制 OCR",
+      parserEngine: "解析引擎", extractImages: "擷取圖片", syncImages: "同步圖片", mineruOcr: "強制 OCR",
       mineruModel: "MinerU 模型", mineruLang: "文件語言",
       autoClean: "自動淨化與精校",
       agentSection: "Agent 伴讀", detecting: "偵測中…", detect: "偵測", testConn: "連線測試",
@@ -102,7 +102,7 @@
       service: "Service", enableService: "Enable service", autosaveItem: "Auto-sync cache attachment (JSON)",
       fulltextSection: "Full-text parsing", mineruPlaceholder: "Required for MinerU cloud parsing",
       show: "Show", hide: "Hide", test: "Test",
-      parserEngine: "Parser", extractImages: "Extract images", mineruOcr: "Force OCR",
+      parserEngine: "Parser", extractImages: "Extract images", syncImages: "Sync images", mineruOcr: "Force OCR",
       mineruModel: "MinerU model", mineruLang: "Document language",
       autoClean: "Auto-clean & proofread",
       agentSection: "Agent companion", detecting: "Detecting…", detect: "Detect", testConn: "Test",
@@ -137,7 +137,7 @@
       service: "サービス", enableService: "サービスを有効化", autosaveItem: "キャッシュ添付を自動同期 (JSON)",
       fulltextSection: "全文解析", mineruPlaceholder: "必須：MinerU クラウド解析用",
       show: "表示", hide: "隠す", test: "テスト",
-      parserEngine: "エンジン", extractImages: "画像抽出", mineruOcr: "強制 OCR",
+      parserEngine: "エンジン", extractImages: "画像抽出", syncImages: "画像同期", mineruOcr: "強制 OCR",
       mineruModel: "MinerU モデル", mineruLang: "文書言語",
       autoClean: "自動クリーン・校正",
       agentSection: "Agent 伴読", detecting: "検出中…", detect: "検出", testConn: "接続テスト",
@@ -942,6 +942,7 @@
     if ($("az-custom-tpl")) $("az-custom-tpl").value = String(P("customTemplate") || "");
     if ($("az-target-lang")) $("az-target-lang").value = String(P("targetLang") || "简体中文");
     if ($("az-extract-img")) $("az-extract-img").checked = !!P("extractImages");
+    if ($("az-sync-images")) $("az-sync-images").checked = P("syncImages") === true;
     if ($("az-glossary-first")) $("az-glossary-first").checked = P("translateGlossaryFirst") !== false;
     if ($("az-include-ctx")) $("az-include-ctx").checked = P("includeFulltextContext") !== false;
     if ($("az-tr-sys")) $("az-tr-sys").value = String(P("translateSystemPrompt") || "");
@@ -1061,6 +1062,7 @@
       toast("已保存默认解析引擎");
     });
     bindCheck("az-extract-img", "extractImages");
+    bindCheck("az-sync-images", "syncImages");
     const syncMineru = (k, v) => {
       try {
         if (typeof Zotero !== "undefined" && Zotero.AgentMCP && typeof Zotero.AgentMCP.syncMineruOption === "function") {

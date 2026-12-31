@@ -278,6 +278,7 @@
     pdfParser: "mineru", // mineru (default, falls back to pymupdf) | auto | pymupdf | pdftotext | zotero
     pythonPath: "",
     extractImages: true,
+    syncImages: false, // default off: opt-in WebDAV/cloud zip sync for extracted MinerU images
     maxPages: 0, // 0 = all pages
     mineruApiUrl: "https://mineru.net/api/v4",
     mineruApiToken: "",
